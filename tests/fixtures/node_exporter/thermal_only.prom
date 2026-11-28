@@ -1,0 +1,7 @@
+# A small board with no hwmon temperatures, only thermal zones; invented.
+node_thermal_zone_temp{type="acpitz",zone="0"} 41
+node_thermal_zone_temp{type="x86_pkg_temp",zone="1"} 52.5
+node_network_info{address="00:00:5e:00:53:31",adminstate="up",broadcast="ff:ff:ff:ff:ff:ff",device="eth0",duplex="full",ifalias="",operstate="up"} 1
+node_scrape_collector_success{collector="hwmon"} 1
+node_scrape_collector_success{collector="thermal_zone"} 1
+node_uname_info{domainname="(none)",machine="x86_64",nodename="lab-mini",release="6.8.0",sysname="Linux",version="#1"} 1

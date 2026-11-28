@@ -1228,3 +1228,8 @@
     font-weight: 600;
     pointer-events: none;
 }
+
+/* node_exporter readings: each row by its own hardware limits (sensors.js). */
+.device-sensor-details .device-detail-row[data-level="warning"] dd { color: var(--color-console-warning); }
+.device-sensor-details .device-detail-row[data-level="alarm"] dd { color: var(--color-console-alarm); }
+.device-sensor-details .device-detail-row[data-level="stale"] dd { color: var(--color-text-muted); }

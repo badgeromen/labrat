@@ -936,6 +936,11 @@ def cluster_snapshot(adapter: Any, settings: dict, clock: Callable[[], float] = 
 
     status_rows = optional_read(cluster_errors, "Proxmox", "cluster", lambda: reader.rows("/cluster/status", MAX_NODES + 8), [])
     summary = next((row for row in status_rows if row.get("type") == "cluster"), None)
+    # Each node's cluster address, for reading its node_exporter between
+    # refreshes without asking Proxmox again (collector/exporter_collection.py).
+    for row in status_rows:
+        if row.get("type") == "node" and row.get("name") in nodes and isinstance(row.get("ip"), str):
+            nodes[row["name"]]["ip"] = _text(row["ip"], 64)
     storage_config = optional_read(cluster_errors, "Proxmox", "storage", lambda: [
         {
             "storage": _text(row.get("storage"), 120), "type": _text(row.get("type"), 40),

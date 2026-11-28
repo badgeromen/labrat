@@ -664,7 +664,7 @@
      * @returns {HTMLElement} The module.
      */
     function certificatesModule(node) {
-        const now = Date.now() / 1000;
+        const now = labratServerNow() / 1000;
         const certificates = (node.certificates || []).filter((cert) => cert.not_after);
         const rows = certificates.map((cert) => {
             const days = Math.floor((cert.not_after - now) / 86400);
@@ -691,6 +691,57 @@
                 tone: worst === null ? "off" : worst < 14 ? "alarm" : worst < 30 ? "warn" : "on",
                 aside: "bar fills to 90 days"
             });
+    }
+
+    /**
+     * node_exporter temperatures and fans (sensors.js): each reading against
+     * its own hardware limits, greyed when not current. Shown only when the
+     * node has readings.
+     * @param {object} node Node view with `sensors`.
+     * @returns {HTMLElement|null} The module, or null.
+     */
+    function sensorsModule(node) {
+        if (typeof sensorReadings !== "function" || !(node.sensors || []).length) return null;
+        const rows = [];
+        let worst = "on";
+        let anyCurrent = false;
+        const empty = [];
+        for (const view of node.sensors) {
+            const viewRows = sensorReadings(view);
+            if (!viewRows.length) empty.push(sensorEmptyText(view));
+            for (const { reading, current, sampledAt } of viewRows) {
+                anyCurrent = anyCurrent || current;
+                const severity = current ? sensorSeverity(reading) : null;
+                if (severity === "alarm") worst = "alarm";
+                else if (severity === "warning" && worst !== "alarm") worst = "warn";
+                const tone = !current ? "off" : severity === "alarm" ? "alarm" : severity === "warning" ? "warn" : "on";
+                const limit = reading.kind === "fan" ? null : reading.crit || reading.max || null;
+                const row = el("div", { class: `diag-cert diag-sensor${current ? "" : " is-stale"}`, tabindex: 0 }, [
+                    lamp(tone, current ? (severity || "normal") : "not current"),
+                    el("span", { class: "diag-cert-name", text: reading.display || reading.label }),
+                    limit ? meter({
+                        total: limit, used: Math.min(reading.value, limit), label: `${sensorValueText(reading)} of ${limit} °C`,
+                        tone: !current ? "is-stale" : severity === "alarm" ? "is-alarm" : severity === "warning" ? "is-warning" : ""
+                    }) : el("span", { class: "diag-muted", text: reading.kind === "fan" ? "fan" : "no limit" }),
+                    el("span", { class: "diag-figure", text: sensorValueText(reading) }),
+                ]);
+                if (!current) {
+                    row.querySelector(".diag-cert-name").textContent = `${reading.display || reading.label} · ${sensorReadAgo(sampledAt)}`;
+                }
+                tip(row, [
+                    `${reading.label} (${reading.chip_name})`, sensorValueText(reading),
+                    reading.max ? `Max ${reading.max} °C` : null, reading.crit ? `Critical ${reading.crit} °C` : null,
+                    current ? `Read from ${view.host || "node_exporter"}`
+                        : `Last known, ${sensorReadAgo(sampledAt)}, from ${view.host || "node_exporter"}`,
+                ].filter(Boolean));
+                rows.push(row);
+            }
+        }
+        return module("SYS-12", "Sensors", [
+            ...(rows.length ? [el("div", { class: "diag-certs" }, rows)] : []),
+            ...empty.map((text) => el("p", { class: "diag-muted", text })),
+        ],
+            { tone: anyCurrent ? worst : "off", aside: "node_exporter" });
     }
 
     /**
@@ -872,6 +923,7 @@
             el("div", { class: "diag-column is-right" }, [at(
                 "maint", maintenanceModule(node)
             ), at("certs", certificatesModule(node)),
+                ...(sensorsModule(node) ? [at("sensors", sensorsModule(node))] : []),
                 at("drives", drivesModule(node, source)), at("traces", tracesModule(node))]),
         ]);
         const guestStrip = module("SYS-07", "Guests", [el("ul", { class: "diag-guests" }, guests.map((guest) => {

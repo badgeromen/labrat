@@ -43,13 +43,15 @@ def load_catalog() -> tuple[tuple[dict, ...], tuple[dict, ...]]:
             if key in names or key in reserved or not re.fullmatch(r"[a-z][a-z0-9_]*", key):
                 raise ValueError("Duplicate or reserved integration field")
             names.add(key)
-            if field["type"] not in {"url", "text", "password", "number", "select", "checkbox"}:
+            if field["type"] not in {"url", "text", "password", "number", "select", "checkbox", "lines"}:
                 raise ValueError("Unsupported integration field type")
             if "pattern" in field:
                 re.compile(field["pattern"])
             if field["type"] == "select" and not field.get("choices"):
                 raise ValueError("Select fields need choices")
-        if "url" not in names:
+        # An integration reads one controller address, unless it declares
+        # ``address = false`` and lists its own targets (node_exporter).
+        if ("url" not in names) is (entry.get("address", True) is not False):
             raise ValueError("An API integration needs a controller address")
         test = entry["test"]
         if not test["path"].startswith("/") or test["path"].startswith("//") or any(ord(c) < 32 for c in test["path"]):

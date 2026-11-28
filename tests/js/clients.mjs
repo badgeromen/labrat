@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-const context=vm.createContext({assert,document:{getElementById:()=>null}});
+const context=vm.createContext({labratServerNow:()=>Date.now(),assert,document:{getElementById:()=>null}});
 vm.runInContext(fs.readFileSync(new URL('../../src/labrat/static/js/clients.js',import.meta.url),'utf8'),context);
 const checks=String.raw`
 const current={state:'connected',source_enabled:true,collection_error:false,sampled_at:new Date().toISOString(),connection:'wireless',manufacturer:'Example maker',device_category:'Printer',ip_address:'192.0.2.4',ssid:'Example Wi-Fi'};

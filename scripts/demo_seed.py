@@ -67,6 +67,12 @@ display_name = "Lab cluster"
 url = "https://pve.example.lan:8006"
 token_id = "labrat@pve!readonly"
 token_secret = "demo-placeholder-secret"
+exporter_enabled = true
+
+[integrations.node_exporter.machines]
+display_name = "Other machines"
+targets = ["http://gateway.example.lan:9100", "http://backup.example.lan:9100"]
+interval_seconds = 20
 """
 
 
@@ -111,7 +117,7 @@ def main(target: Path) -> None:
     from labrat.collector.sources import sync_configured_sources
     from labrat.collector.store import apply_batch, record_telemetry, record_wan
     from labrat.config import load_local_config
-    from labrat.discovery.models import DiscoveredDevice, DiscoveredLink, DiscoveredPort, DiscoverySource
+    from labrat.discovery.models import DiscoveredDevice, DiscoveredLink, DiscoveredPort, DiscoverySource, ExporterTarget
 
     app = create_app()
     sessions = app.extensions["labrat_session_factory"]
@@ -192,7 +198,19 @@ def main(target: Path) -> None:
             details["proxmox_clients"] = demo_telemetry.clients_telemetry(name, now)
             if name == "pve1":
                 details["proxmox_cluster"] = demo_telemetry.cluster_telemetry(now)
+            # node_exporter temperatures (collector/exporter.py), read through
+            # the Proxmox integration's optional exporter setting.
+            if (sensors := demo_telemetry.node_sensors(name, now)) is not None:
+                details["node_sensors"] = sensors
             node.details_json = json.dumps(details)
+        # A standalone node_exporter integration with one matched target and
+        # one that matches no known machine (labrat/exporter_targets.py).
+        machines = db.scalar(select(DiscoverySource).where(DiscoverySource.kind == "node_exporter"))
+        if machines is not None:
+            for key, state in demo_telemetry.exporter_targets(now).items():
+                db.add(ExporterTarget(source_id=machines.id, target_key=key, state_json=json.dumps(state)))
+            machines.last_attempt_at = machines.last_success_at = now
+            machines.poll_interval_seconds = 20
         apply_batch(db, nut, DiscoveryBatch(devices=(
             DeviceObservation("ups/rack", "Rack UPS", "ups", {"serial": "DEMO0001"},
                               {"model": "Example 1500VA", "manufacturer": "Example"}),
@@ -317,7 +335,9 @@ def main(target: Path) -> None:
     client.get("/setup")
     with client.session_transaction() as state:
         token = state["csrf_token"]
-    client.post("/setup", data={"_csrf_token": token, "username": "demo",
+    # First-time setup asks for the code the server wrote beside its database.
+    code = app.extensions["labrat_setup_code_path"].read_text(encoding="utf-8").strip()
+    client.post("/setup", data={"_csrf_token": token, "setup_code": code, "username": "demo",
                                 "password": password, "confirm_password": password})
     with client.session_transaction() as state:
         csrf = state["csrf_token"]

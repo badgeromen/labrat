@@ -4,6 +4,9 @@
   {% for field in fields %}
   {% set definition = field.definition %}
   {% set field_id = prefix ~ '-' ~ definition.key|replace('_', '-') %}
+  {% if definition.group and (loop.first or loop.previtem.definition.group != definition.group) %}
+  <h4 class="integration-group">{{ definition.group }}</h4>
+  {% endif %}
   <div class="integration-field">
     <label for="{{ field_id }}">{{ definition.label }}{% if not definition.required %} <span>(optional)</span>{% endif %}</label>
     {% if definition.type == 'select' %}

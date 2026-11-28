@@ -1884,7 +1884,7 @@ class RackViewApp {
         for (const node of nodes) {
             const found = typeof upsReading === "function" ? upsReading(node) : null;
             const reading = found?.reading;
-            const age = reading?.sampled_at ? Date.now() - Date.parse(reading.sampled_at) : Infinity;
+            const age = reading?.sampled_at ? labratServerNow() - Date.parse(reading.sampled_at) : Infinity;
             const stale = !Number.isFinite(age) || age > UPS_STALE_MILLISECONDS;
             const condition = reading ? upsCondition(reading) : null;
             const charge = Number.isFinite(reading?.battery_charge)
@@ -1992,7 +1992,7 @@ class RackViewApp {
      */
     upsBadge(node) {
         const reading = typeof upsReading === "function" ? upsReading(node)?.reading : null;
-        const age = reading?.sampled_at ? Date.now() - Date.parse(reading.sampled_at) : Infinity;
+        const age = reading?.sampled_at ? labratServerNow() - Date.parse(reading.sampled_at) : Infinity;
         const stale = !Number.isFinite(age) || age > UPS_STALE_MILLISECONDS;
         const charge = Number.isFinite(reading?.battery_charge)
             ? Math.min(100, Math.max(0, reading.battery_charge)) : null;
@@ -2026,7 +2026,7 @@ class RackViewApp {
         if (!reading) return "battery reading unavailable";
         const charge = Number.isFinite(reading.battery_charge)
             ? `${Math.round(Math.min(100, Math.max(0, reading.battery_charge)))}%` : "unknown";
-        const age = reading.sampled_at ? Date.now() - Date.parse(reading.sampled_at) : Infinity;
+        const age = reading.sampled_at ? labratServerNow() - Date.parse(reading.sampled_at) : Infinity;
         return `battery ${charge}, ${!Number.isFinite(age) || age > UPS_STALE_MILLISECONDS
             ? "reading stale" : upsCondition(reading).label.toLowerCase()}`;
     }
@@ -2079,9 +2079,9 @@ class RackViewApp {
             return deviceHostPower(node).bmcReachable ? "standby" : "offline";
         }
         const newest = Math.max(...host.map((item) => new Date(item.last_seen_at || 0).getTime()));
-        if (Date.now() - newest > 60 * 60000) return "stale";
+        if (labratServerNow() - newest > 60 * 60000) return "stale";
         if (host.some((item) => item.status === "online")
-            || Date.now() - newest <= RACK_FRESH_MILLISECONDS) return "online";
+            || labratServerNow() - newest <= RACK_FRESH_MILLISECONDS) return "online";
         return "unknown";
     }
 

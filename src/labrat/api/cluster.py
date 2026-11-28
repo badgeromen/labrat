@@ -14,6 +14,7 @@ from typing import Any
 from flask import Blueprint, jsonify
 from sqlalchemy import select
 
+from labrat.exporter_targets import attach as attach_sensors
 from labrat.auth.session import api_login_required, session_factory
 from labrat.coerce import json_object
 from labrat.discovery.models import (
@@ -243,6 +244,7 @@ def cluster() -> Any:
     with session_factory()() as db:
         sources = list(db.scalars(select(DiscoverySource).where(
             DiscoverySource.kind == "proxmox", DiscoverySource.enabled.is_(True)).order_by(DiscoverySource.name)))
+        sensors = _sensors_by_observation(db) if sources else {}
         views = []
         for source in sources:
             hosts = [host for host in db.scalars(select(DiscoveredDevice).where(
@@ -256,5 +258,26 @@ def cluster() -> Any:
                 for item in db.scalars(select(DiscoveredNetworkInterface).where(
                         DiscoveredNetworkInterface.discovered_device_id.in_([host.id for host in hosts]))):
                     interfaces.setdefault(item.discovered_device_id, []).append(item)
-            views.append(_source_view(source, hosts, interfaces, ports))
+            view = _source_view(source, hosts, interfaces, ports)
+            for node in view["nodes"]:
+                node["sensors"] = sensors.get(node["id"], [])
+            views.append(view)
     return jsonify(sources=views)
+
+
+def _sensors_by_observation(db: Any) -> dict[int, list[dict]]:
+    """Each observation's machine's node_exporter readings, from either way in.
+
+    Args:
+        db: Open read session.
+
+    Returns:
+        dict[int, list[dict]]: ``sensors`` (``labrat/exporter_targets.py``)
+            by observation ID.
+    """
+    from labrat.api.topology import _TopologyGraph
+    graph = _TopologyGraph(db)
+    graph.group_nodes()
+    graph.attach_ports()
+    attach_sensors(db, graph.grouped_nodes, graph.node_by_observation, graph.observations)
+    return {observation: graph.grouped_nodes[node]["sensors"] for observation, node in graph.node_by_observation.items()}

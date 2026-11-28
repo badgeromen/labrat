@@ -526,6 +526,7 @@ class CollectorReloadTests(unittest.TestCase):
              patch.object(cli, 'wan_poll_sources', return_value=[]), \
              patch.object(cli, 'ups_poll_sources', return_value=[]), \
              patch.object(cli, 'live_poll_sources', return_value=[]), \
+             patch.object(cli, 'fast_interval', return_value=None), \
              patch.object(cli.time, 'monotonic', side_effect=lambda: clock[0]), \
              patch.object(cli.time, 'sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)):
             cli.main()

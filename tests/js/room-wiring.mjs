@@ -54,7 +54,7 @@ const wireStyleButton=new Element('button');
 const zoomValue=new Element(),zoomIn=new Element('button'),zoomOut=new Element('button');
 const storage=new Map();
 const docEvents=new Map();
-const context=vm.createContext({document:{getElementById:id=>({'room-wiring-canvas':canvas,'room-wiring-summary':summary,
+const context=vm.createContext({labratServerNow:()=>Date.now(),document:{getElementById:id=>({'room-wiring-canvas':canvas,'room-wiring-summary':summary,
     'room-wiring-diagram':diagram,'room-wiring-style':wireStyleButton,'room-wiring-zoom-value':zoomValue,
     'room-wiring-zoom-in':zoomIn,'room-wiring-zoom-out':zoomOut,'rack-room-racks':rackContainer}[id]||null),querySelector:()=>null,
     body,activeElement:null,addEventListener:(type,handler)=>docEvents.set(type,handler),

@@ -31,6 +31,7 @@ from labrat.collector.adapters.proxmox import ProxmoxAdapter
 from labrat.collector.adapters.unifi import UniFiAdapter
 from labrat.collector.access_collection import AccessCollector
 from labrat.collector.proxmox_live import live_poll_sources, poll_proxmox_live_once
+from labrat.collector.exporter_collection import collect_exporters, fast_interval, next_delay
 from labrat.collector.runner import poll_once, poll_ups_once, poll_wan_once, ups_poll_sources, wan_poll_sources
 from labrat.collector.sources import configured_sources, sync_configured_sources
 from labrat.discovery.models import DiscoveredDevice, DiscoverySource
@@ -72,7 +73,7 @@ def wait_for_schema(engine) -> None:
     Args:
         engine: The database engine.
     """
-    told = 0.0
+    told = float("-inf")  # monotonic() counts from boot, so 0 would skip the first notice
     while (state := instance.schema_state(engine)) is not None and state.behind:
         if time.monotonic() - told > 60:
             logging.info(
@@ -115,7 +116,7 @@ class CollectorLease:
             bool: True once held; False when the policy is ``refuse`` and
                 another collector holds it.
         """
-        told = 0.0
+        told = float("-inf")
         while (other := instance.acquire(self.engine, "collector", self.holder, self.version)) is not None:
             where = f"{other.hostname} (process {other.pid}, version {other.version or 'unknown'})"
             if self.policy == ONCE_POLICY:
@@ -282,7 +283,14 @@ def main() -> None:
                 (source_id, settings, every, lambda s_id, s: poll_proxmox_live_once(sessions, s_id, s, adapters["proxmox"]))
                 for source_id, settings, every in live_poll_sources(sessions, config)
             ]
-            next_due = [time.monotonic() + every for _, _, every, _ in fast]
+            # node_exporter targets whose own cadence comes round between scans,
+            # all in one bounded batch (collector/exporter_collection.py).
+            # Its period is a callable: the time until the next target falls due.
+            if fast_interval(sessions, config, interval) is not None:
+                fast.append((None, config, lambda: next_delay(sessions, config, interval),
+                             lambda _s_id, s: collect_exporters(sessions, s, interval, fast=True)))
+            period = lambda every: every() if callable(every) else every  # noqa: E731
+            next_due = [time.monotonic() + period(every) for _, _, every, _ in fast]
             while (remaining := next_scan - time.monotonic()) > 0:
                 if lease is not None:
                     lease.check()
@@ -293,7 +301,7 @@ def main() -> None:
                 for index, (source_id, settings, every, poll) in enumerate(fast):
                     if time.monotonic() >= next_due[index] and time.monotonic() < next_scan:
                         poll(source_id, settings)
-                        next_due[index] = time.monotonic() + every
+                        next_due[index] = time.monotonic() + period(every)
     except KeyboardInterrupt:
         logging.info("Collector stopped")
     except LeaseLost:

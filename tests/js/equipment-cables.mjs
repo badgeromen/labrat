@@ -50,7 +50,7 @@ for (const [id,x] of [['ap',100],['wan1',250],['wan2',400]]) {
 }
 addPin('gw','WAN1',100,300); addPin('gw','WAN2',130,300);
 addPin('gw','LAN',160,300); addPin('sw','AP',190,400); addPin('sw','LAN',220,400);
-const context=vm.createContext({document:{getElementById:id=>id==='rack-room-racks'?container:null,
+const context=vm.createContext({labratServerNow:()=>Date.now(),document:{getElementById:id=>id==='rack-room-racks'?container:null,
     querySelector:selector=>selector==='.rack-main-column'?root:null,
     createElementNS:()=>new Element()},window:{}, CSS:{escape:x=>x},performance:{now:()=>0}});
 // The page loads wiring.js (wirePath, wireRoute), wire-style.js, room-wiring.js, and

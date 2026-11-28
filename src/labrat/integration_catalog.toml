@@ -89,6 +89,72 @@ type = "password"
 required = true
 help = "Use a credential with read-only discovery permissions."
 
+[[integrations.proxmox.fields]]
+key = "exporter_enabled"
+label = "Read machine temperatures from node_exporter"
+type = "checkbox"
+required = false
+group = "Machine temperatures (node_exporter)"
+help = "Optional. Reads CPU, board, and fan sensors from Prometheus node_exporter on each node, at the address the cluster reports. Needs node_exporter installed on the nodes (see Docs, Discovery)."
+
+[[integrations.proxmox.fields]]
+key = "exporter_scheme"
+label = "Exporter protocol"
+type = "select"
+required = false
+group = "Machine temperatures (node_exporter)"
+choices = [
+  { value = "http", label = "HTTP" },
+  { value = "https", label = "HTTPS (node_exporter web config with TLS)" },
+]
+
+[[integrations.proxmox.fields]]
+key = "exporter_port"
+label = "Exporter port"
+type = "number"
+required = false
+default = 9100
+min = 1
+max = 65535
+group = "Machine temperatures (node_exporter)"
+
+[[integrations.proxmox.fields]]
+key = "exporter_username"
+label = "Exporter username"
+type = "text"
+required = false
+max_length = 255
+group = "Machine temperatures (node_exporter)"
+help = "Only when node_exporter's web config requires Basic auth. Separate from the Proxmox API token."
+
+[[integrations.proxmox.fields]]
+key = "exporter_password"
+label = "Exporter password"
+type = "password"
+required = false
+group = "Machine temperatures (node_exporter)"
+
+[[integrations.proxmox.fields]]
+key = "exporter_tls"
+label = "Exporter certificate"
+type = "select"
+required = false
+group = "Machine temperatures (node_exporter)"
+help = "For HTTPS. Nodes are reached by IP address, so a self-signed certificate is common."
+choices = [
+  { value = "verify", label = "Verify the certificate" },
+  { value = "accept_self_signed", label = "Accept a self-signed certificate" },
+]
+
+[[integrations.proxmox.fields]]
+key = "exporter_ca_bundle"
+label = "Exporter CA bundle"
+type = "text"
+required = false
+max_length = 2048
+group = "Machine temperatures (node_exporter)"
+help = "Absolute path to a CA certificate file on the LabRat server, to verify the exporters' certificates."
+
 [integrations.pihole]
 label = "Pi-hole"
 category = "network"
@@ -160,3 +226,52 @@ label = "API secret"
 type = "password"
 required = true
 help = "The secret that came with the key. LabRat only reads."
+
+[integrations.node_exporter]
+label = "node_exporter"
+category = "compute"
+icon = "equipment"
+description = "Machine temperatures and fans from Prometheus node_exporter on any Linux machine (read-only, optional)"
+# No single controller address: it reads a list of exporter URLs.
+address = false
+
+# The reader's own client runs the test, against the first target.
+[integrations.node_exporter.test]
+style = "adapter"
+path = "/metrics"
+auth_header = "Authorization"
+auth_template = ""
+response_key = ""
+collection_label = "node_exporter metrics"
+
+[[integrations.node_exporter.fields]]
+key = "targets"
+label = "Exporter URLs"
+type = "lines"
+required = true
+help = "One per line, such as http://machine.example:9100 (the path defaults to /metrics). Each is matched to a machine LabRat already knows by its network addresses, then by its hostname."
+
+[[integrations.node_exporter.fields]]
+key = "username"
+label = "Username"
+type = "text"
+required = false
+max_length = 255
+help = "Only when node_exporter's web config requires Basic auth; sent to every URL above."
+
+[[integrations.node_exporter.fields]]
+key = "password"
+label = "Password"
+type = "password"
+required = false
+
+[[integrations.node_exporter.fields]]
+key = "interval_seconds"
+label = "Reading interval (seconds)"
+type = "number"
+required = true
+default = 20
+min = 10
+max = 300
+allow_zero = true
+help = "Use 10–300 seconds, or 0 to read only during full collection."

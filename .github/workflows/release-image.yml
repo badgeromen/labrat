@@ -59,7 +59,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ env.TAG }}
+          # Tags too, so the build is recognized as the tagged release.
+          fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.15"
+      - name: Record the build
+        # The footer shows the release version and links it to its commit
+        # on GitHub (scripts/write_build_info.py).
+        run: python scripts/write_build_info.py --repository-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
       - name: Name the image
         # Registries refuse capitals; the version comes from the tag and
         # must match pyproject.toml, so a mistyped tag never publishes.

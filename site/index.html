@@ -119,6 +119,7 @@
               <tr><th scope="row">Proxmox VE</th><td>Nodes, NICs, bonds, bridges, VLANs; guests; storage, drives, and Ceph; live load and memory</td><td>A read-only API token</td></tr>
               <tr><th scope="row">Pi-hole</th><td>Queries, blocking state, history, and top domains and clients</td><td>An application password</td></tr>
               <tr><th scope="row">OPNsense</th><td>The firewall, its NICs, and its health; networks and VLANs with DHCP, WAN gateways, the clients it has seen, rules and zones, WireGuard peers, services, CARP, and DNS blocklist; watchlist alarms for gateways, VPN peers, and CARP</td><td>An API key for a user with only <a href="docs/discovery/#discovery-opnsense-title">the listed privileges</a></td></tr>
+              <tr><th scope="row">node_exporter (optional)</th><td>CPU, board, and fan temperatures from Proxmox nodes or any Linux machine; watchlist alarms past each sensor's own limits</td><td>node_exporter on the machine; no Prometheus server</td></tr>
               <tr><th scope="row">Network UPS Tools</th><td>UPS status, load, battery, and runtime</td><td>Permission to scan their networks</td></tr>
               <tr><th scope="row">SNMPv3</th><td>NIC link state for Proxmox nodes</td><td>A read-only SNMPv3 user</td></tr>
               <tr><th scope="row">MikroTik MNDP</th><td>MikroTik devices on the local segment, or on another segment through a small listener</td><td>Nothing: it only listens (a listener elsewhere needs an API token)</td></tr>

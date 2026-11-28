@@ -1,0 +1,65 @@
+# Cut from a node_exporter 1.9 page to the families LabRat keeps; names and MACs invented.
+# HELP node_hwmon_chip_names Annotation metric for human-readable chip names
+# TYPE node_hwmon_chip_names gauge
+node_hwmon_chip_names{chip="platform_coretemp_0",chip_name="coretemp"} 1
+node_hwmon_chip_names{chip="nvme_nvme0",chip_name="nvme"} 1
+node_hwmon_chip_names{chip="platform_nct6775_656",chip_name="nct6798"} 1
+node_hwmon_chip_names{chip="thermal_thermal_zone0",chip_name="acpitz"} 1
+# HELP node_hwmon_sensor_label Label for given chip and sensor
+# TYPE node_hwmon_sensor_label gauge
+node_hwmon_sensor_label{chip="platform_coretemp_0",label="Package id 0",sensor="temp1"} 1
+node_hwmon_sensor_label{chip="platform_coretemp_0",label="Core 0",sensor="temp2"} 1
+node_hwmon_sensor_label{chip="platform_coretemp_0",label="Core 4",sensor="temp3"} 1
+node_hwmon_sensor_label{chip="nvme_nvme0",label="Composite",sensor="temp1"} 1
+node_hwmon_sensor_label{chip="nvme_nvme0",label="Sensor 1",sensor="temp2"} 1
+# HELP node_hwmon_temp_celsius Hardware monitor for temperature (input)
+# TYPE node_hwmon_temp_celsius gauge
+node_hwmon_temp_celsius{chip="platform_coretemp_0",sensor="temp1"} 58
+node_hwmon_temp_celsius{chip="platform_coretemp_0",sensor="temp2"} 55
+node_hwmon_temp_celsius{chip="platform_coretemp_0",sensor="temp3"} 61
+node_hwmon_temp_celsius{chip="nvme_nvme0",sensor="temp1"} 66.85
+node_hwmon_temp_celsius{chip="nvme_nvme0",sensor="temp2"} 66.85
+node_hwmon_temp_celsius{chip="platform_nct6775_656",sensor="temp1"} 34
+node_hwmon_temp_celsius{chip="platform_nct6775_656",sensor="temp7"} NaN
+node_hwmon_temp_celsius{chip="thermal_thermal_zone0",sensor="temp1"} 27.8
+# HELP node_hwmon_temp_max_celsius Hardware monitor for temperature (max)
+# TYPE node_hwmon_temp_max_celsius gauge
+node_hwmon_temp_max_celsius{chip="platform_coretemp_0",sensor="temp1"} 80
+node_hwmon_temp_max_celsius{chip="platform_coretemp_0",sensor="temp2"} 80
+node_hwmon_temp_max_celsius{chip="platform_coretemp_0",sensor="temp3"} 80
+node_hwmon_temp_max_celsius{chip="nvme_nvme0",sensor="temp1"} 81.85
+node_hwmon_temp_max_celsius{chip="platform_nct6775_656",sensor="temp1"} 0
+# HELP node_hwmon_temp_crit_celsius Hardware monitor for temperature (crit)
+# TYPE node_hwmon_temp_crit_celsius gauge
+node_hwmon_temp_crit_celsius{chip="platform_coretemp_0",sensor="temp1"} 100
+node_hwmon_temp_crit_celsius{chip="platform_coretemp_0",sensor="temp2"} 100
+node_hwmon_temp_crit_celsius{chip="platform_coretemp_0",sensor="temp3"} 100
+node_hwmon_temp_crit_celsius{chip="nvme_nvme0",sensor="temp1"} 84.85
+node_hwmon_temp_crit_celsius{chip="thermal_thermal_zone0",sensor="temp1"} 119
+# HELP node_hwmon_fan_rpm Hardware monitor for fan revolutions per minute (input)
+# TYPE node_hwmon_fan_rpm gauge
+node_hwmon_fan_rpm{chip="platform_nct6775_656",sensor="fan1"} 0
+node_hwmon_fan_rpm{chip="platform_nct6775_656",sensor="fan2"} 1022
+# HELP node_thermal_zone_temp Zone temperature in Celsius
+# TYPE node_thermal_zone_temp gauge
+node_thermal_zone_temp{type="acpitz",zone="0"} 27.8
+node_thermal_zone_temp{type="x86_pkg_temp",zone="1"} 58
+# HELP node_network_info Non-numeric data from /sys/class/net/<iface>, value is always 1.
+# TYPE node_network_info gauge
+node_network_info{address="00:00:00:00:00:00",adminstate="up",broadcast="00:00:00:00:00:00",device="lo",duplex="",ifalias="",operstate="unknown"} 1
+node_network_info{address="00:00:5e:00:53:11",adminstate="up",broadcast="ff:ff:ff:ff:ff:ff",device="enp1s0",duplex="full",ifalias="",operstate="up"} 1
+node_network_info{address="00:00:5e:00:53:11",adminstate="up",broadcast="ff:ff:ff:ff:ff:ff",device="vmbr0",duplex="",ifalias="",operstate="up"} 1
+node_network_info{address="00:00:5e:00:53:12",adminstate="up",broadcast="ff:ff:ff:ff:ff:ff",device="enp2s0",duplex="full",ifalias="",operstate="up"} 1
+node_network_info{address="02:42:c0:a8:00:01",adminstate="up",broadcast="ff:ff:ff:ff:ff:ff",device="docker0",duplex="",ifalias="",operstate="down"} 1
+node_network_info{address="fe:54:00:12:34:56",adminstate="up",broadcast="ff:ff:ff:ff:ff:ff",device="tap100i0",duplex="",ifalias="",operstate="unknown"} 1
+# HELP node_scrape_collector_success node_exporter: Whether a collector succeeded.
+# TYPE node_scrape_collector_success gauge
+node_scrape_collector_success{collector="cpu"} 1
+node_scrape_collector_success{collector="hwmon"} 1
+node_scrape_collector_success{collector="netclass"} 1
+node_scrape_collector_success{collector="thermal_zone"} 1
+# HELP node_uname_info Labeled system information as provided by the uname system call.
+# TYPE node_uname_info gauge
+node_uname_info{domainname="(none)",machine="x86_64",nodename="lab-node-1",release="6.8.12-4-pve",sysname="Linux",version="#1 SMP PREEMPT_DYNAMIC PMX 6.8.12-4"} 1
+# An unrelated family LabRat must skip without reading it.
+node_cpu_seconds_total{cpu="0",mode="idle"} 123456.78

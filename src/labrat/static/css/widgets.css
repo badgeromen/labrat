@@ -194,6 +194,8 @@
 
 .widget-meter.is-warning .widget-meter-fill { background: var(--color-status-warning); }
 .widget-meter.is-alarm .widget-meter-fill { background: var(--color-status-error); }
+/* A last-known reading that is no longer current (node_exporter sensors). */
+.widget-meter.is-stale .widget-meter-fill { background: var(--color-text-muted); }
 
 /* A key: swatches and labels in a line under a chart. */
 .widget-key {

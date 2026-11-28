@@ -46,6 +46,19 @@
       </div>
     </div>
     {{ settings_fields(editor.fields, "integration") }}
+    {% if editor.exporter_targets %}
+    <div class="integration-targets">
+      <h4 class="integration-group">Where each exporter shows</h4>
+      <ul>
+        {% for target in editor.exporter_targets %}
+        <li class="{{ 'is-matched' if target.matched else 'is-unmatched' }}">
+          <code>{{ target.target }}</code>
+          <span>{% if target.matched %}{{ target.machine }} · {% endif %}{{ target.reason }}{% if target.error %} · last read: {{ target.error }}{% endif %}</span>
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
     {% if editor.replacement_question %}
     <fieldset class="integration-replacement">
       <legend>If you change the address</legend>

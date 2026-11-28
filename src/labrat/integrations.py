@@ -83,7 +83,7 @@ def read_settings(path: Path) -> tuple[bytes, dict, str]:
     return raw, config, hashlib.sha256(raw).hexdigest()
 
 
-def _text(form: object, field: str, *, maximum: int = 2048, required: bool = False) -> str:
+def _text(form: object, field: str, *, maximum: int = 2048, required: bool = False, multiline: bool = False) -> str:
     """Validate one bounded form field while keeping its value out of errors.
 
     Args:
@@ -91,6 +91,7 @@ def _text(form: object, field: str, *, maximum: int = 2048, required: bool = Fal
         field: The field's name.
         maximum: The longest value accepted.
         required: Refuse a blank value.
+        multiline: Allow line breaks (a ``lines`` field).
 
     Returns:
         str: The trimmed value.
@@ -100,7 +101,9 @@ def _text(form: object, field: str, *, maximum: int = 2048, required: bool = Fal
             control characters, or is blank but required.
     """
     value = form.get(field, "")
-    if not isinstance(value, str) or len(value) > maximum or any(ord(char) < 32 or ord(char) == 127 for char in value):
+    allowed = "\r\n" if multiline else ""
+    if not isinstance(value, str) or len(value) > maximum or any(
+            (ord(char) < 32 and char not in allowed) or ord(char) == 127 for char in value):
         raise IntegrationError("A connection field contains unsupported characters or is too long.")
     value = value.strip()
     if required and not value:
@@ -156,19 +159,30 @@ def candidate(form: object, config: dict) -> tuple[str, str, dict, bool]:
     label = settings.get("display_name") or name
     if any(peer_name != name and (peer.get("display_name") or peer_name) == label for peer_name, peer in family.items()):
         raise IntegrationError("Another connection of this type already uses that name.")
-    raw_url = _text(form, "url", required=True)
-    try:
-        settings["url"] = controller_url({"url": raw_url})
-        parts = urlsplit(settings["url"])
-        if not parts.netloc or parts.port == 0 or any(char.isspace() for char in parts.netloc):
-            raise ValueError()
-    except ValueError as exc:
-        raise IntegrationError("Enter an HTTPS controller address without a path, query, or embedded credentials.") from exc
-    previous_url = current.get("url") if current is not None else None
-    same_url = isinstance(previous_url, str) and previous_url.strip().rstrip("/") == settings["url"]
+    if has_address(kind):
+        raw_url = _text(form, "url", required=True)
+        try:
+            settings["url"] = controller_url({"url": raw_url})
+            parts = urlsplit(settings["url"])
+            if not parts.netloc or parts.port == 0 or any(char.isspace() for char in parts.netloc):
+                raise ValueError()
+        except ValueError as exc:
+            raise IntegrationError("Enter an HTTPS controller address without a path, query, or embedded credentials.") from exc
+        previous_url = current.get("url") if current is not None else None
+        same_url = isinstance(previous_url, str) and previous_url.strip().rstrip("/") == settings["url"]
+    else:
+        # A saved secret goes only to the targets it was saved for.
+        same_url = _target_lines(_text(form, "targets", maximum=8192, multiline=True)) == _target_lines(
+            "\n".join(current.get("targets") or []) if current is not None else "")
     for field in DEFINITIONS[kind]["fields"]:
         key = field["key"]
         if key == "url":
+            continue
+        if field["type"] == "lines":
+            lines = _target_lines(_text(form, key, maximum=8192, multiline=True))
+            if field.get("required") and not lines:
+                raise IntegrationError("Complete the required connection fields.")
+            settings[key] = lines
             continue
         if field["type"] == "checkbox":
             settings[key] = form.get(key) == "1"
@@ -194,7 +208,8 @@ def candidate(form: object, config: dict) -> tuple[str, str, dict, bool]:
                 number = int(value)
             except ValueError as exc:
                 raise IntegrationError("Enter a whole number for the numeric connection field.") from exc
-            if number < field.get("min", -(2 ** 31)) or number > field.get("max", 2 ** 31 - 1):
+            if not (field.get("allow_zero") and number == 0) and (
+                    number < field.get("min", -(2 ** 31)) or number > field.get("max", 2 ** 31 - 1)):
                 raise IntegrationError("A numeric connection field is outside its allowed range.")
             settings[key] = number
         elif field["type"] == "select":
@@ -222,7 +237,72 @@ def candidate(form: object, config: dict) -> tuple[str, str, dict, bool]:
     else:
         raise IntegrationError("Choose certificate verification for this controller.")
     tls_verification(settings)
+    _check_exporter(kind, settings)
     return kind, name, settings, is_new
+
+
+def has_address(kind: str) -> bool:
+    """Whether an integration kind reads one controller address.
+
+    Args:
+        kind: The integration kind.
+
+    Returns:
+        bool: False for kinds that list their own targets (``address = false``).
+    """
+    return DEFINITIONS[kind].get("address", True) is not False
+
+
+def _target_lines(text: str) -> list[str]:
+    """Split a lines field into its non-blank, trimmed lines.
+
+    Args:
+        text: The submitted text.
+
+    Returns:
+        list[str]: The lines.
+    """
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def _check_exporter(kind: str, settings: dict) -> None:
+    """Validate node_exporter settings with the collector's own readers.
+
+    Args:
+        kind: The integration kind.
+        settings: The candidate settings.
+
+    Raises:
+        IntegrationError: A target URL, port, interval, or CA bundle is invalid.
+    """
+    from labrat.collector.exporter_collection import proxmox_exporter, standalone_exporter
+    bundle = settings.get("exporter_ca_bundle")
+    if kind == "proxmox" and bundle:
+        path = Path(bundle).expanduser()
+        if not path.is_absolute() or not path.is_file():
+            raise IntegrationError("The exporter CA bundle must be an existing absolute file path on the LabRat server.")
+        settings["exporter_ca_bundle"] = str(path)
+    try:
+        if kind == "proxmox":
+            proxmox_exporter(settings)
+        elif kind == "node_exporter":
+            standalone_exporter(settings)
+    except ValueError as exc:
+        raise IntegrationError("Use exporter URLs like http://machine.example:9100, without credentials, "
+                               "a query, or a fragment (at most 64).") from exc
+
+
+def _targets_summary(settings: dict) -> str:
+    """Describe a target-list integration in the overview.
+
+    Args:
+        settings: Its private settings.
+
+    Returns:
+        str: Such as ``3 exporters``, or empty.
+    """
+    count = len(settings.get("targets") or [])
+    return f"{count} exporter{'s' if count != 1 else ''}" if count else ""
 
 
 def _display_url(value: object) -> str:
@@ -264,7 +344,7 @@ def connection_health(settings: dict, source: DiscoverySource | None, now: datet
     state, label, message = 'waiting', 'Awaiting first collection', 'No collection result is available yet.'
     if source is not None and not source.enabled:
         state, label, message = 'waiting', 'Collection disabled', 'Collection is disabled for this connection.'
-    elif not _display_url(settings.get('url')):
+    elif not (_display_url(settings.get('url')) or settings.get('targets')):
         state, label, message = 'error', 'Invalid connection settings', 'The controller address is missing or invalid. Edit this connection to correct it.'
     elif source is not None and source.last_error == identity.HELD_MESSAGE:
         state, label, message = 'warning', 'Collection paused', 'A different device may be answering at this address. Say which it is below.'
@@ -345,7 +425,8 @@ def panel_context(path: Path, db: Session, *, kind: str | None = None, name: str
             entries.append({"kind": family, "label": KINDS[family], "name": config_name,
                             "display_name": settings.get("display_name") or config_name,
                             "icon": next(entry["icon"] for entry in CATALOG if entry["kind"] == family),
-                            "url": _display_url(settings.get("url")), "enabled": source.enabled if source else True,
+                            "url": _display_url(settings.get("url")) or _targets_summary(settings),
+                            "enabled": source.enabled if source else True,
                             "has_secret": all(bool(settings.get(key)) for key in _secret_fields(family)),
                             "last_success": source.last_success_at if source else None,
                             "last_error": bool(source.last_error) if source else False,
@@ -379,6 +460,8 @@ def panel_context(path: Path, db: Session, *, kind: str | None = None, name: str
             editor["replacement"] = submitted.get("replacement") if submitted.get("replacement") in ("same", "different") else None
             revision = submitted.get("revision", revision)
         editor["category"] = DEFINITIONS[kind]["category"]
+        editor["has_address"] = has_address(kind)
+        editor["exporter_targets"] = _exporter_targets(db, source) if kind == "node_exporter" and source else []
         editor["fields"] = field_views(DEFINITIONS[kind]["fields"], settings, submitted)
         for field in editor["fields"]:
             if field["definition"]["key"] == "url":
@@ -765,6 +848,8 @@ def test_connection(kind: str, settings: dict) -> tuple[bool, str]:
             to show.
     """
     definition = DEFINITIONS[kind]["test"]
+    if kind == "node_exporter":
+        return _test_exporter(settings)
     if definition.get("style") == "adapter":
         # Integrations whose sign-in is not one header (Pi-hole v6 sessions)
         # or whose reads must pass the adapter's own allowlist (OPNsense)
@@ -801,3 +886,72 @@ def test_connection(kind: str, settings: dict) -> tuple[bool, str]:
         return False, "The controller could not be reached. Check its address and connectivity."
     except (ValueError, OSError):
         return False, "The controller did not return the expected API response. Check API support and certificate settings."
+
+
+def _test_exporter(settings: dict) -> tuple[bool, str]:
+    """Read the first node_exporter target once, returning a safe result.
+
+    Args:
+        settings: The submitted, validated settings.
+
+    Returns:
+        tuple[bool, str]: Whether it answered with a usable metrics page,
+            and a safe message.
+    """
+    from labrat.collector import exporter
+    from labrat.collector.exporter_collection import standalone_exporter
+    try:
+        options = standalone_exporter(settings)
+    except ValueError:
+        return False, "Check the exporter URLs first."
+    if not options["targets"]:
+        return False, "Add an exporter URL first."
+    target = exporter.Target(options["targets"][0], options["auth"], options["verify"], None)
+    outcome = exporter.run_batch([target], exporter.FAST_DEADLINE_SECONDS)[0]
+    if outcome.status != "read" or outcome.snapshot is None:
+        messages = {"tls": "Certificate verification failed. Check the exporter certificate or the certificate settings.",
+                    "timeout": "The exporter did not respond in time.", "connection": "The exporter could not be reached.",
+                    "not metrics": "That address did not answer with node_exporter metrics.",
+                    "http 401": "The exporter refused the credentials.", "http 403": "The exporter refused access."}
+        return False, messages.get(outcome.error or "", "The exporter returned an unexpected response.")
+    snapshot = outcome.snapshot
+    # As pages show them: hwmon, or thermal zones when hwmon has no temperature.
+    temps = sum(1 for item in snapshot.readings.get("hwmon", []) if item["kind"] == "temp") \
+        or len(snapshot.readings.get("thermal_zone", []))
+    note = f"{temps} temperature sensor{'s' if temps != 1 else ''}" if temps else "no temperature sensors"
+    return True, f"Connection successful. The first exporter answered with {note}."
+
+
+#: Why a node_exporter target shows on no machine, as Settings says it.
+TARGET_REASONS = {
+    "mac": "Matched by network address", "hostname": "Matched by hostname",
+    "ambiguous": "Not shown: its addresses or hostname fit more than one machine",
+    "unmatched": "Not shown: no known machine has its addresses or hostname",
+    "duplicate": "Not shown: this machine is already read another way",
+}
+
+
+def _exporter_targets(db: Session, source: DiscoverySource) -> list[dict]:
+    """List a node_exporter source's targets with where each one shows.
+
+    Args:
+        db: Open read session.
+        source: The node_exporter source.
+
+    Returns:
+        list[dict]: ``target`` (the key), ``machine`` (name or None),
+            ``matched``, ``reason`` (safe text), and ``error`` (a short
+            failure kind or None).
+    """
+    from labrat.exporter_targets import target_report
+    rows = []
+    for report in target_report(db):
+        if report["source_id"] != source.id:
+            continue
+        blocks = (report["state"].get("collectors") or {}).values()
+        errors = {block.get("error") for block in blocks if isinstance(block, dict) and block.get("error")}
+        rows.append({"target": report["target_key"], "machine": report["node_name"],
+                     "matched": report["reason"] in ("mac", "hostname"),
+                     "reason": TARGET_REASONS.get(report["reason"], ""),
+                     "error": ", ".join(sorted(errors)) or None})
+    return rows

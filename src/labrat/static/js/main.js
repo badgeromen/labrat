@@ -49,6 +49,39 @@ const LABRAT_API = Object.freeze({
   observationIgnore: (id) => `/api/v1/observation-ignores/${id}`,
 });
 
+/** Milliseconds the server's clock runs ahead of this browser's (negative when behind). */
+let labratClockOffset = 0;
+
+/**
+ * Return the current time by the server's clock.
+ *
+ * Reading ages compare server timestamps with "now"; a viewer whose clock
+ * runs fast would otherwise see fresh readings as stale. The offset comes
+ * from each API reply's `Date` header (see `labratNoteServerClock`).
+ *
+ * @returns {number} Epoch milliseconds on the server's clock.
+ */
+function labratServerNow() {
+  return Date.now() + labratClockOffset;
+}
+
+/**
+ * Learn the server's clock offset from a reply's `Date` header.
+ *
+ * The header has whole-second resolution and is set while the request is
+ * in flight, so the offset is measured against the request's midpoint plus
+ * half a second; that keeps it within about a second.
+ *
+ * @param {Response} response - A same-origin API reply.
+ * @param {number} sentAt - `Date.now()` when the request was sent.
+ */
+function labratNoteServerClock(response, sentAt) {
+  const server = Date.parse(response.headers?.get?.("Date") || "");
+  if (!Number.isFinite(server)) return;
+  const received = Date.now();
+  labratClockOffset = server + 500 - (sentAt + received) / 2;
+}
+
 /**
  * Read or write LabRat's JSON API through the signed browser session.
  *
@@ -77,7 +110,9 @@ async function labratJson(path, { payload = null, csrfToken = "", signal, failur
     options.headers["X-CSRF-Token"] = csrfToken;
     options.body = JSON.stringify(payload);
   }
+  const sentAt = Date.now();
   const response = await fetch(path, options);
+  labratNoteServerClock(response, sentAt);
   let body;
   try {
     body = await response.json();

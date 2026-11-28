@@ -18,6 +18,8 @@ webhooks). Readings merge into the stored ``proxmox_node``,
 ``proxmox_clients``, and ``proxmox_cluster`` telemetry with a
 ``live_at`` time; nothing else in a record changes, and a failed pull is
 only logged, keeping what was stored.
+
+Used by: collector.__main__, collector.exporter_collection.
 """
 
 from __future__ import annotations

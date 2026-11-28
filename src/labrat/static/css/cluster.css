@@ -790,6 +790,10 @@
     font: 10px var(--font-mono);
 }
 
+.cluster-node-figure.is-stale {
+    color: var(--color-text-muted);
+}
+
 .cluster-pill.is-warning {
     border-color: color-mix(in srgb, var(--color-status-warning) 55%, transparent);
     color: var(--color-status-warning);

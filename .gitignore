@@ -42,3 +42,5 @@ deploy/config/
 
 # The built website (scripts/build_site.py).
 /_site/
+# Written by scripts/write_build_info.py for image builds.
+src/labrat/_build.json
