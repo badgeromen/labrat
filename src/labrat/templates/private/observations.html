@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='css/console.css') }}">
 <script src="{{ url_for('static', filename='js/wan.js') }}" defer></script>
 <script src="{{ url_for('static', filename='js/ups.js') }}" defer></script>
+<script src="{{ url_for('static', filename='js/sensors.js') }}" defer></script>
 <script src="{{ url_for('static', filename='js/view-frame.js') }}" defer></script>
 <script src="{{ url_for('static', filename='js/observations.js') }}" defer></script>
 {% endblock %}
@@ -48,7 +49,7 @@
   <p id="noc-arrange-status" class="noc-sr-only" role="status" aria-live="polite"></p>
   <div class="noc-grid">
     <section class="noc-panel noc-wan" data-signal="internet" aria-labelledby="noc-wan-title"><header><div><p class="eyebrow">01 / Internet</p><h2 id="noc-wan-title">Uplink telemetry</h2></div><span class="noc-tag">24 h history</span></header><div id="noc-wan-body"><p class="noc-empty">Waiting for WAN readings…</p></div></section>
-    <section class="noc-panel" data-signal="vpn" aria-labelledby="noc-vpn-title"><header><div><p class="eyebrow">02 / VPN</p><h2 id="noc-vpn-title">Tunnel health</h2></div><span class="noc-tag">UniFi</span></header><p class="noc-note">Connection state, uptime, and measured traffic. An idle tunnel is not a failed tunnel.</p><div id="noc-vpn-body"><p class="noc-empty">Waiting for VPN readings…</p></div></section>
+    <section class="noc-panel" data-signal="vpn" aria-labelledby="noc-vpn-title"><header><div><p class="eyebrow">02 / VPN</p><h2 id="noc-vpn-title">Tunnel health</h2></div><span class="noc-tag">UniFi</span></header><div id="noc-vpn-body"><p class="noc-empty">Waiting for VPN readings…</p></div></section>
     <section class="noc-panel" data-signal="compute" aria-labelledby="noc-servers-title"><header><div><p class="eyebrow">03 / Compute</p><h2 id="noc-servers-title">Server fleet</h2></div></header><div class="noc-servers" id="noc-servers"></div></section>
     <section class="noc-panel noc-power" data-signal="power" aria-labelledby="noc-power-title"><header><div><p class="eyebrow">04 / Power</p><h2 id="noc-power-title">UPS power</h2></div><span class="noc-tag">NUT</span></header><div class="noc-power-grid" id="noc-power"></div></section>
     <section class="noc-panel noc-watch" data-signal="attention" aria-labelledby="noc-watch-title"><header><div><p class="eyebrow">05 / Attention</p><h2 id="noc-watch-title">Watchlist</h2></div><span id="noc-warning-count" class="noc-tag">—</span></header><p class="noc-note">Observed conditions; a down cabled port can also mean a moved cable.</p><div id="noc-warnings"></div></section>

@@ -162,9 +162,11 @@ def _own_chassis_switch(
     and a controller may then list the server's other NICs as clients of that
     "device" instead of the switch. The switch's own LLDP table still says
     which port hears the chassis. That port is the NIC's only when the chassis
-    MAC belongs to the NIC's server alone, exactly one current switch port in
-    the site hears it, that port is the one the client record names, and its
-    LLDP remote port ID does not name a different NIC of the server.
+    MAC belongs to the NIC's server alone and exactly one current switch port
+    in the site hears it on the port the client record names with an LLDP
+    remote port ID that does not name a different NIC of the server. The
+    server's other NICs are often heard under the same chassis elsewhere;
+    those sightings are set aside rather than counted as rivals.
 
     Args:
         site_id: The site the client record came from.
@@ -182,15 +184,12 @@ def _own_chassis_switch(
               if mac_address(port.mac) == chassis}
     if owners != {server_port.discovered_device_id}:
         return None
-    sightings = heard.get((site_id, chassis), {})
-    if len(sightings) != 1:
-        return None
-    (_, local_port), (switch, port_ids) = next(iter(sightings.items()))
-    if local_port != str(port_idx):
-        return None
-    if _names_other_nic(port_ids, server_port, server_ports.get(server_port.discovered_device_id, [])):
-        return None
-    return switch
+    own_ports = server_ports.get(server_port.discovered_device_id, [])
+    # A sighting on another port, or one whose remote port ID names another
+    # NIC of the server, is that NIC's cable, not a rival for this one.
+    matches = [switch for (_, local_port), (switch, port_ids) in heard.get((site_id, chassis), {}).items()
+               if local_port == str(port_idx) and not _names_other_nic(port_ids, server_port, own_ports)]
+    return matches[0] if len(matches) == 1 else None
 
 def _unknown_station(error: requests.HTTPError) -> bool:
     """Tell whether a client lookup failed only because the MAC is unknown.

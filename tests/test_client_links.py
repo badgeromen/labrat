@@ -226,14 +226,26 @@ class ClientLinkTests(unittest.TestCase):
         self.assertEqual(self.collect(), {tuple(sorted((self.nic.id, self.switch_port.id)))})
 
     def test_own_chassis_needs_one_agreeing_port(self):
-        """Refuse when LLDP disagrees with the record's port or hears the chassis twice."""
+        """Refuse when LLDP disagrees with the record's port or two switches hear it there."""
         self.own_chassis([{"chassis_id": "00:11:22:33:44:66", "port_id": "", "local_port": "6"}])
-        self.assertEqual(self.collect(), set())
-        self.own_chassis([{"chassis_id": "00:11:22:33:44:66", "port_id": "", "local_port": "5"},
-                          {"chassis_id": "00:11:22:33:44:66", "port_id": "", "local_port": "6"}])
         self.assertEqual(self.collect(), set())
         self.own_chassis([])
         self.assertEqual(self.collect(), set())
+        self.own_chassis([self.HEARD])
+        self.second_switch(self.SNAPSHOT, [self.HEARD])
+        self.assertEqual(self.collect(), set())
+
+    def test_other_nics_heard_under_the_chassis_are_not_rivals(self):
+        """Set aside sightings on other ports, or naming another NIC, before counting.
+
+        A server's data NICs are often heard under the same chassis on
+        another switch, sometimes on the same port number.
+        """
+        pair = {tuple(sorted((self.nic.id, self.switch_port.id)))}
+        self.own_chassis([self.HEARD, dict(self.HEARD, local_port="6")])
+        self.assertEqual(self.collect(), pair, "another port on the same switch")
+        self.second_switch(self.SNAPSHOT, [dict(self.HEARD, port_id="nic1")])
+        self.assertEqual(self.collect(), pair, "the same port number on a switch hearing another NIC")
 
     def test_chassis_of_another_server_is_not_resolved(self):
         """A NIC filed behind some other server's chassis is not this case."""

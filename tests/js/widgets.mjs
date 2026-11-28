@@ -7,7 +7,7 @@ import vm from 'node:vm';
 const source = (name) => fs.readFileSync(new URL(`../../src/labrat/static/js/${name}`, import.meta.url), 'utf8');
 const window = { setTimeout: () => 0 };
 const document = { readyState: 'complete', querySelectorAll: () => [], getElementById: () => null };
-const context = vm.createContext({ window, document, setTimeout: () => 0, Date, Math, Number, JSON, Map, Set, assert });
+const context = vm.createContext({labratServerNow:()=>Date.now(), window, document, setTimeout: () => 0, Date, Math, Number, JSON, Map, Set, assert });
 vm.runInContext(source('widgets.js'), context);
 vm.runInContext(source('cluster-model.js'), context);
 vm.runInContext(source('network-model.js'), context);

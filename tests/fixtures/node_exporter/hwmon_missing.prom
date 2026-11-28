@@ -1,0 +1,4 @@
+# hwmon not in the collector list (turned off); invented.
+node_network_info{address="00:00:5e:00:53:11",adminstate="up",broadcast="ff:ff:ff:ff:ff:ff",device="enp1s0",duplex="full",ifalias="",operstate="up"} 1
+node_scrape_collector_success{collector="cpu"} 1
+node_scrape_collector_success{collector="thermal_zone"} 1

@@ -160,6 +160,18 @@ class SchemaWaitTests(unittest.TestCase):
             collector.wait_for_schema(engine)
         self.assertEqual(state.call_count, 3)
 
+    def test_logs_the_first_wait_soon_after_boot(self) -> None:
+        # time.monotonic() counts from boot; a fresh machine is under a minute.
+        temporary_config(self, migrate=False)
+        engine = make_engine(load_local_config())
+        self.addCleanup(engine.dispose)
+        behind = instance.SchemaState("0001", "0002")
+        current = instance.SchemaState("0002", "0002")
+        with patch.object(instance, "schema_state", side_effect=[behind, current]), \
+                patch.object(collector, "SCHEMA_WAIT_SECONDS", 0), \
+                patch.object(collector.time, "monotonic", return_value=5.0), self.assertLogs(level="INFO"):
+            collector.wait_for_schema(engine)
+
     def test_an_install_without_migrations_does_not_wait(self) -> None:
         temporary_config(self, migrate=False)
         engine = make_engine(load_local_config())

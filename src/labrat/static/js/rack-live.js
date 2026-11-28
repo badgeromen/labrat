@@ -137,7 +137,7 @@ class RackLiveUpdates {
      * @returns {number} Milliseconds to the next poll.
      */
     pollDelay() {
-        const now = Date.now();
+        const now = labratServerNow();
         const due = this.sources.some((source) => {
             const cycle = rackScanCycle(source, now);
             return cycle.interval && cycle.untilNext <= 0;
@@ -459,7 +459,7 @@ class RackLiveUpdates {
      *     nodes: string[], detail: string}>} One entry per annunciator tile.
      */
     roomAlarms() {
-        const now = Date.now();
+        const now = labratServerNow();
         const age = (value) => (value ? now - new Date(value).getTime() : Infinity);
         const inRoom = this.nodes.filter((node) => node.placement?.container_room_id === this.roomId);
         // A BMC record going offline is not the server going offline.
@@ -539,6 +539,25 @@ class RackLiveUpdates {
                     ? `On battery or reporting a problem: ${names(upsWarn)}`
                     : "No unignored UPS warnings" },
         ] : [];
+        // node_exporter temperatures past their own limits, by the same rule
+        // the Watchlist uses (sensors.js); each sensor honours its own ignore.
+        const overheating = [], runningHot = [];
+        for (const node of inRoom) {
+            const alerts = (typeof sensorAlerts === "function" ? sensorAlerts(node) : [])
+                .filter((alert) => !this.ignoreTargets.has(this.ignoreKey(alert.target)));
+            if (alerts.some((alert) => alert.severity === "alarm")) overheating.push(node);
+            else if (alerts.length) runningHot.push(node);
+        }
+        const sensorAlarms = inRoom.some((node) => (node.sensors || []).length) ? [
+            { id: "sensor-alarm", label: "Overheating", severity: "alarm", count: overheating.length,
+                nodes: overheating.map((node) => node.id), detail: overheating.length
+                    ? `Past a critical temperature: ${names(overheating)}`
+                    : "No unignored critical temperatures" },
+            { id: "sensor-warning", label: "Running hot", severity: "warning", count: runningHot.length,
+                nodes: runningHot.map((node) => node.id), detail: runningHot.length
+                    ? `Past a maximum temperature: ${names(runningHot)}`
+                    : "No unignored high temperatures" },
+        ] : [];
         return [
             { id: "server-down", label: "Server down", severity: "alarm", count: offline.length,
                 nodes: offline.map((node) => node.id), detail: offline.length
@@ -546,6 +565,7 @@ class RackLiveUpdates {
                     : "No unignored server-down warnings" },
             ...wanAlarms,
             ...upsAlarms,
+            ...sensorAlarms,
             { id: "source-fault", label: "Source fault", severity: "warning", count: faulted.length,
                 nodes: [], detail: faulted.length
                     ? `Last collection failed: ${names(faulted)}`

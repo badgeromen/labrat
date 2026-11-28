@@ -179,6 +179,7 @@
 {% if live.cluster or live.network %}
 {{ widget_scripts() }}
 <script src="{{ url_for('static', filename='js/cluster-model.js') }}" defer></script>
+<script src="{{ url_for('static', filename='js/sensors.js') }}" defer></script>
 <script src="{{ url_for('static', filename='js/network-model.js') }}" defer></script>
 <script src="{{ url_for('static', filename='js/widget-feeds.js') }}" defer></script>
 {% endif %}

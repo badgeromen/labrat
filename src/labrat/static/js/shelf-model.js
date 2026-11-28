@@ -304,7 +304,7 @@
      *     detail: string, tone: string}|null} Progress, or null when no scan
      *     is running.
      */
-    function scanProgress(scan, sampledAt = null, now = Date.now()) {
+    function scanProgress(scan, sampledAt = null, now = labratServerNow()) {
         const line = (scan || "").replace(/\s+/g, " ").trim();
         const kind = /^(scrub|resilver)\w* in progress\b/i.exec(line);
         const done = /([\d.]+)% done/.exec(line);

@@ -173,7 +173,7 @@
         if (!Number.isFinite(stamp)) {
             return "not sampled yet";
         }
-        const minutes = Math.round((Date.now() - stamp) / 60000);
+        const minutes = Math.round((labratServerNow() - stamp) / 60000);
         const days = Math.round(minutes / 1440);
         return minutes < 1
             ? "just now"
@@ -895,7 +895,7 @@
      */
     function timeline(
         { lanes = [], events = [] },
-        { label = "Timeline", span = 86400, now = Date.now() / 1000, barAfter = 120, legend } = {}
+        { label = "Timeline", span = 86400, now = labratServerNow() / 1000, barAfter = 120, legend } = {}
     ) {
         const rows = [...lanes];
         for (const event of events) {

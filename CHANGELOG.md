@@ -3,6 +3,41 @@
 What each release adds, newest first. Entries start as a draft from
 `scripts/changelog.py` and are kept short.
 
+## 0.5.5 (2026-11-28)
+
+### Added
+
+- **Machine temperatures from node_exporter** (optional, read-only): CPU,
+  board, and fan sensors read directly from Prometheus node_exporter, with
+  no Prometheus server. Turn it on for Proxmox nodes in the Proxmox
+  integration, or add a node_exporter integration with exporter URLs for
+  any Linux machine; LabRat matches each one to a machine it knows. Cluster
+  cards show CPU temperature, node screens and device details list every
+  sensor, and a temperature past its hardware's own maximum or critical
+  limit raises Running hot or Overheating on the watchlist and in the
+  equipment view, one condition per sensor.
+- The footer shows exactly which build is running: the release, or between
+  releases a development version with its commit and pull request, linked
+  to the commit.
+
+### Changed
+
+- Observations refreshes as soon as a source's next collection is due, and
+  right away when its tab comes back, instead of letting the source
+  heartbeat turn yellow first.
+- The Tunnel health panel drops its explainer line.
+- Higher minimum versions of SQLAlchemy, pysnmp, tomlkit, and coverage.
+
+### Fixed
+
+- Reading ages are measured on the server's clock, so a browser whose
+  clock runs fast no longer shows "Reading stale" for fresh readings.
+- A server's management NIC filed behind its own LLDP chassis keeps its
+  cable when its data NICs are heard under the same chassis on another
+  switch.
+- The collector's first "waiting" message appears even on a machine that
+  booted less than a minute ago.
+
 ## 0.5.4 (2026-11-23)
 
 ### Added

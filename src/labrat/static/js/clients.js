@@ -32,7 +32,7 @@ const CONDITION_RANK = {connected: 0, lease: 1, stale: 2, not_seen: 3};
  * @param {number} [now] - Current epoch milliseconds, injectable in tests.
  * @returns {object[]} Client observations, primary first.
  */
-function clientObservations(node, now = Date.now()) {
+function clientObservations(node, now = labratServerNow()) {
     const rank = (o) => CONDITION_RANK[clientCondition(o.client, now).key] ?? 2;
     return [...(node.observations || [])].filter((o) => o.client).sort((a, b) =>
         rank(a) - rank(b)
@@ -137,7 +137,7 @@ function clientIcon(client) {
  * @param {number} [now] - Current epoch milliseconds, injectable in tests.
  * @returns {{key:string,label:string,lamp:string}} Text and lamp state.
  */
-function clientCondition(client, now = Date.now()) {
+function clientCondition(client, now = labratServerNow()) {
     if (!client.source_enabled || client.collection_error) return {key: "stale", label: "Unavailable", lamp: "warning"};
     if (client.state === "not_seen") return {key: "not_seen", label: "Not seen", lamp: "waiting"};
     if (isSighting(client)) {

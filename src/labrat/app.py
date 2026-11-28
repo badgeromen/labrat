@@ -25,7 +25,7 @@ from labrat.api.clients import clients_bp
 from labrat.api.cluster import cluster_bp
 from labrat.api.network import network_bp
 from labrat.api.machine import machine_bp
-from labrat import app_version
+from labrat import app_build
 from labrat.auth.providers import ProviderRegistry
 from labrat.auth.session import csrf_token, current_user
 from labrat.auth.setup_code import ensure_setup_code, remove_setup_code, setup_code_path
@@ -139,7 +139,7 @@ def create_app(database_override: Path | None = None) -> Flask:
     app.extensions["labrat_session_factory"] = make_session_factory(engine)
     app.extensions["labrat_auth_providers"] = ProviderRegistry()
     app.extensions["labrat_signin_throttle"] = SignInThrottle()
-    version = app_version()
+    build = app_build()
 
     @app.context_processor
     def template_globals() -> dict[str, Any]:
@@ -152,7 +152,8 @@ def create_app(database_override: Path | None = None) -> Flask:
         Returns:
             dict[str, Any]: Template variables for navigation (including the
                 Locations menu's sites and rooms), POST forms,
-                the header status strip (``source_strip``), the footer version, and this
+                the header status strip (``source_strip``), the footer version and
+                its build (``app_build``: commit link and pull request), and this
                 browser's theme (``data-theme`` on every page).
         """
         viewer = current_user()
@@ -168,7 +169,8 @@ def create_app(database_override: Path | None = None) -> Flask:
             "source_status": source_status,
             "source_strip": header_sources(source_status),
             "locations_menu": locations_menu,
-            "app_version": version,
+            "app_version": build.version,
+            "app_build": build,
             "theme": current_theme(),
             "accent": current_accent(),
         }

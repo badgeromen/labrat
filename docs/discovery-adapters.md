@@ -426,11 +426,13 @@ that names a known UniFi switch and port can produce an inferred physical link.
 A server running lldpd announces one of its NIC MACs as its chassis ID, and the
 controller sometimes files the server's other NICs as clients of that
 "device" instead of the switch. When the named MAC belongs to the looked-up
-NIC's own server, LabRat uses the switch whose LLDP table hears that chassis,
-but only when exactly one port in the site hears it, on a switch in the latest
-snapshot that is not offline, that port is the one the client record names, and
-its LLDP remote port ID does not name a different NIC of that server. Shared or ambiguous NIC MACs, stale client observations, down ports, and
-conflicts with existing links are excluded. LLDP evidence takes precedence.
+NIC's own server, LabRat uses the switch whose LLDP table hears that chassis
+on the port the client record names, counting only switches in the latest
+snapshot that are not offline. A sighting on another port, or one whose LLDP
+remote port ID names a different NIC of that server, belongs to that other NIC
+and is set aside; exactly one sighting must remain. Shared or ambiguous NIC
+MACs, stale client observations, down ports, and conflicts with existing links
+are excluded. LLDP evidence takes precedence.
 Only the inferred cable observation is stored; ordinary client records are not
 imported into inventory. The classic endpoint is undocumented and optional;
 when requests fail, previous inferred observations retain their original
@@ -616,6 +618,63 @@ Settings appears among the Networks page's DNS sinkholes with its
 statistics, even when UniFi's DHCP and client names give no sign of it,
 and even before (or without) any UniFi network snapshot. The machine running the collector must be allowed
 through your firewall to the Pi-hole's HTTPS port.
+
+### node_exporter (optional)
+
+Proxmox's API reports drive temperatures (from SMART) but no CPU, board,
+or fan sensors. LabRat can read those from Prometheus's **node_exporter**
+on each machine, directly: no Prometheus server is involved, and nothing
+changes until it is turned on. Install it with
+`apt install prometheus-node-exporter` (Debian and Proxmox package it, with
+the hwmon collector on), check it with
+`curl -s http://localhost:9100/metrics | grep node_hwmon_temp_celsius`, and
+limit port 9100 to LabRat's address: without its web config the exporter
+serves unauthenticated metrics. Its web config can add HTTPS and Basic auth;
+LabRat supports both, and can accept a self-signed certificate.
+
+Two ways in, one reader (`collector/exporter.py`,
+`collector/exporter_collection.py`):
+
+- **Proxmox nodes**: on the Proxmox integration, *Read machine temperatures
+  from node_exporter* with its protocol, port (default 9100), optional
+  Basic auth (separate from the Proxmox token), and certificate choice.
+  Each online node is read at the `ip` that `/cluster/status` reports
+  (stored by the cluster refresh), with every full scan and each live pull.
+  Readings are the `node_sensors` telemetry on the node's observation.
+- **Any Linux machine**: a **node_exporter** integration with a list of
+  exporter URLs (`http(s)://host[:port][/path]`, path default `/metrics`;
+  no credentials, query, or fragment), one Basic auth pair for all of them,
+  the usual certificate settings, and an interval (default 20 s, 0 for
+  full scans only). Readings and the exporter's identity evidence are kept
+  per target (`exporter_targets`), not as an observation. When a page asks,
+  each target is attached to a machine the topology already groups: by its
+  globally administered MACs from `node_network_info` matching discovered
+  ports of exactly one machine, else by its `node_uname_info` hostname
+  matching exactly one machine's name. Conflicting MACs, an unmatched
+  target, a second target on the same machine (the lowest URL wins), and a
+  machine already read through Proxmox attach nothing and raise nothing;
+  the integration's form lists each target with where it shows or why not.
+
+Every due exporter, across sources, is read in one batch per poll: four at
+a time, least recently read first, within 20 s on a full scan and 8 s
+between scans; a request is limited to 3 s to connect, 5 s to read, and
+4 MiB. Only `GET /metrics` is sent, and redirects are not followed. Only
+the hwmon and thermal-zone families, the collectors' success flags, and
+the identity families are parsed; everything else is skipped. hwmon and
+thermal zones each keep their own time and state: a collector reporting
+failure (`node_scrape_collector_success` 0, or missing) keeps its last
+readings as last known and not current, and a page that is not node_exporter
+metrics (a login page) is a failed read. Readings are current for three
+intervals (at least 90 s).
+
+The Cluster card shows the CPU temperature (`coretemp` package, `k10temp` or
+`zenpower` Tdie or Tctl, or a CPU thermal zone; never another chip), node
+screens and device details list every sensor, and a current temperature at
+or past its own hardware `max` raises *Running hot*, at or past `crit`
+*Overheating*, on the Observations watchlist and in the room's equipment
+view, one condition and one ignore rule per sensor. Readings without
+hardware limits, fans, and stale readings never raise. The full design is
+`planning/specs/node-exporter.md`.
 
 ### OPNsense (optional)
 

@@ -1,0 +1,6 @@
+# The hwmon collector failed while thermal zones succeeded; invented.
+node_thermal_zone_temp{type="x86_pkg_temp",zone="1"} 47
+node_network_info{address="00:00:5e:00:53:11",adminstate="up",broadcast="ff:ff:ff:ff:ff:ff",device="enp1s0",duplex="full",ifalias="",operstate="up"} 1
+node_scrape_collector_success{collector="hwmon"} 0
+node_scrape_collector_success{collector="thermal_zone"} 1
+node_uname_info{domainname="(none)",machine="x86_64",nodename="lab-node-1",release="6.8.12-4-pve",sysname="Linux",version="#1"} 1

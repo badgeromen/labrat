@@ -10,7 +10,7 @@ canonical cable records. Writes live beside it: places in
 ``api.locations``, equipment in ``api.rack_devices``, and owner decisions
 about observations in ``api.observation_actions``.
 
-Used by: api.clients, app.
+Used by: api.clients, api.cluster, app, exporter_targets.
 """
 
 from datetime import datetime, timezone
@@ -21,6 +21,7 @@ from flask.typing import ResponseReturnValue
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from labrat.exporter_targets import attach as attach_sensors
 from labrat.api.common import as_iso, json_string_list, port_sort_key
 from labrat.api.placement_rules import placement_snapshot
 from labrat.auth.session import api_login_required, session_factory
@@ -569,6 +570,8 @@ def topology() -> ResponseReturnValue:
         graph = _TopologyGraph(db)
         graph.group_nodes()
         graph.attach_ports()
+        # Optional node_exporter readings, on the machines they belong to.
+        attach_sensors(db, graph.grouped_nodes, graph.node_by_observation, graph.observations)
         graph.link_ups_servers()
         wireless_edges = graph.wireless_edges()
         edge_records = graph.cable_edges()

@@ -9,8 +9,9 @@ offline Proxmox nodes retain their last known ports.
 This module does *not* match devices between sources, create inventory devices,
 or modify canonical cabling; those decisions belong to reconciliation in 4B.
 
-Used by: api.machine, collector.clients, collector.identity,
-collector.runner, collector.sightings, collector.wireless_clients.
+Used by: api.machine, collector.clients, collector.exporter_collection,
+collector.identity, collector.runner, collector.sightings,
+collector.wireless_clients.
 """
 
 from collections.abc import Mapping
@@ -42,6 +43,9 @@ TELEMETRY_DETAIL_KEYS = (
     # A device's identity evidence and any conflicting evidence a held poll
     # is waiting on (collector/identity.py).
     "identity_evidence", "identity_pending",
+    # A Proxmox node's node_exporter readings, apart from ``proxmox_node``
+    # so the cluster refresh never overwrites them (collector/exporter_collection.py).
+    "node_sensors",
 )
 
 #: WAN history: one averaged bucket per five minutes, kept for a day.

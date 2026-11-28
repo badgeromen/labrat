@@ -234,7 +234,7 @@ class LabratWanMonitor {
         svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
         svg.setAttribute("preserveAspectRatio", "none");
         svg.setAttribute("aria-hidden", "true");
-        const now = Date.now() / 1000;
+        const now = labratServerNow() / 1000;
         const rows = (history || []).filter((row) => Array.isArray(row) && row[0] > now - WAN_HISTORY_SECONDS);
         const peak = Math.max(1, ...rows.map((row) => Math.max(row[1] || 0, row[2] || 0)));
         const x = (start) => Math.max(0, Math.min(width, (start - (now - WAN_HISTORY_SECONDS)) / WAN_BUCKET_SECONDS));
@@ -444,7 +444,7 @@ class LabratWanMonitor {
         if (!vpn) return null;
         const column = wanElement("section", "wan-card-column wan-card-vpn");
         const sampled = Date.parse(vpn.sampled_at);
-        const fresh = vpn.available && Number.isFinite(sampled) && Date.now() - sampled <= 120000;
+        const fresh = vpn.available && Number.isFinite(sampled) && labratServerNow() - sampled <= 120000;
         const top = wanElement("header", "wan-card-column-head");
         const name = wanElement("span", "wan-card-column-name");
         name.append(wanElement("span", "wan-lamp"), document.createTextNode("VPN"));

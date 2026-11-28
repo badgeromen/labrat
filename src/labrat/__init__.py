@@ -10,21 +10,49 @@ the background discovery and telemetry collectors.
 Used by: app, collector.__main__, pages.settings_backup, startup.
 """
 
-from importlib.metadata import PackageNotFoundError, version as _package_version
+from functools import cache
+from typing import TYPE_CHECKING
 
-__version__ = "0.5.4"
+if TYPE_CHECKING:
+    from labrat.build import Build
+
+__version__ = "0.5.5"
+
+
+def release_version() -> str:
+    """Return the release this code builds toward.
+
+    ``__version__``, which the release script keeps equal to
+    ``pyproject.toml``; installed metadata can lag behind an editable
+    checkout until it is reinstalled.
+
+    Returns:
+        str: The version, such as ``0.5.5``.
+    """
+    return __version__
+
+
+@cache
+def app_build() -> "Build":
+    """Return the running build: version, commit, pull request, and link.
+
+    Read once per process (see ``labrat.build``).
+
+    Returns:
+        Build: The running build.
+    """
+    from labrat.build import current
+
+    return current(release_version())
 
 
 def app_version() -> str:
-    """Return the installed LabRat version, as the footer and exports show it.
+    """Return the running version, as the footer, leases, and exports show it.
 
-    The installed package's metadata, not ``__version__``, so a checkout
-    shows what pip installed; ``dev`` from a bare source tree.
+    A release's plain version (``0.5.5``), or between releases a development
+    version naming the commit (``0.5.5.dev10+gbf44259``; ``labrat.build``).
 
     Returns:
-        str: The version, or ``dev``.
+        str: The version.
     """
-    try:
-        return _package_version("labrat")
-    except PackageNotFoundError:
-        return "dev"
+    return app_build().version

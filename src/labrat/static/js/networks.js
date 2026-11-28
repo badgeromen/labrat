@@ -266,7 +266,7 @@
         if (!peers.length) {
             return state.unread ? unreadPanel("WireGuard") : null;
         }
-        const at = state.current ? Date.now() : Date.parse(state.since || "") || Date.now();
+        const at = state.current ? labratServerNow() : Date.parse(state.since || "") || labratServerNow();
         const table = el("table", { class: "cluster-list" });
         table.append(el("thead", {}, [el("tr", {}, ["Peer", "Endpoint", "Last handshake", "Transfer", "Keepalive"]
             .map((name) => el("th", { scope: "col", text: name })))]));

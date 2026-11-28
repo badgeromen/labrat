@@ -13,12 +13,13 @@ not continue to imply current physical state.
 Used by: api.clients, api.cluster, api.common, api.machine, api.network,
 api.observation_actions, api.rack_devices, api.topology, collector.__main__,
 collector.access_collection, collector.client_links, collector.clients,
-collector.identity, collector.links, collector.nut_wired,
-collector.proxmox_clients, collector.proxmox_cluster,
+collector.exporter_collection, collector.identity, collector.links,
+collector.nut_wired, collector.proxmox_clients, collector.proxmox_cluster,
 collector.proxmox_live, collector.runner, collector.sightings,
 collector.sources, collector.store, collector.unifi_network,
 collector.wireless_clients, discovery.observation_ignores,
-discovery_settings, integrations, pages.private, pages.status.
+discovery_settings, exporter_targets, integrations, pages.private,
+pages.status.
 """
 
 from datetime import datetime
@@ -226,3 +227,25 @@ class ObservationIgnore(Base):
     label: Mapped[str] = mapped_column(String(300))
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.current_timestamp())
+
+
+class ExporterTarget(Base):
+    """One node_exporter target of a standalone ``node_exporter`` source.
+
+    Holds the target's sensor state and identity evidence
+    (``collector/exporter.py``), not an observation: it never adds a device
+    to the topology. The API attaches its readings to the machine its
+    evidence matches when a page asks (``labrat/exporter_targets.py``).
+    """
+
+    __tablename__ = "exporter_targets"
+    __table_args__ = (
+        UniqueConstraint("source_id", "target_key"),
+        CheckConstraint("json_valid(state_json)", name="valid_exporter_state"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("discovery_sources.id", ondelete="CASCADE"), index=True)
+    target_key: Mapped[str] = mapped_column(String(300))
+    state_json: Mapped[str] = mapped_column(Text, server_default="{}")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.current_timestamp())

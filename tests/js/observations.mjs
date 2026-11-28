@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 
-const context = vm.createContext({
+const context = vm.createContext({labratServerNow:()=>Date.now(),
     document: { getElementById: () => null, querySelector: () => null },
     window: {}, location: { href: 'http://localhost/observations?room=2' }, URL,
 });
@@ -106,4 +106,19 @@ assert.equal(evaluate('monitor.warnings().find(row => row.title === "Gateway dow
 assert.equal(evaluate('monitor.warnings().find(row => row.title === "Gateway down").detail.endsWith("last known")'), true);
 evaluate(`monitor.data.sources[0].last_error = null; monitor.data.sources[0].last_success_at = monitor.data.sources[0].last_attempt_at = '2000-01-01T00:00:00Z';`);
 assert.equal(evaluate('monitor.warnings().find(row => row.title === "Gateway down").facts.some(([key]) => key === "No data since")'), true, 'overdue');
+// Refetch cadence: just after the next scan falls due, then every 3 s until it lands.
+const at = Date.parse('2026-01-01T00:01:00Z');
+const source = (attempt, interval = 60) => `{last_success_at:'${attempt}', last_attempt_at:'${attempt}', poll_interval_seconds:${interval}}`;
+assert.equal(evaluate(`observationRefreshDelay([], ${at})`), 15000);
+assert.equal(evaluate(`observationRefreshDelay([${source('2026-01-01T00:00:55Z')}], ${at})`), 15000, 'due in 55 s');
+assert.equal(evaluate(`observationRefreshDelay([${source('2026-01-01T00:00:05Z')}], ${at})`), 6000, 'due in 5 s');
+assert.equal(evaluate(`observationRefreshDelay([${source('2026-01-01T00:00:00Z')}], ${at})`), 3000, 'due now');
+assert.equal(evaluate(`observationRefreshDelay([${source('2025-12-31T23:57:00Z')}], ${at})`), 15000, 'overdue: back to normal');
+assert.equal(evaluate(`observationRefreshDelay([{last_success_at:null}], ${at})`), 15000, 'no schedule');
+// Returning to a hidden page: no overdue warning until its refetch lands.
+evaluate(`monitor.data.sources = [${source('2000-01-01T00:00:00Z')}]; monitor.data.sources[0].id = 1; monitor.data.sources[0].name = 'old';`);
+assert.equal(evaluate('monitor.warnings().some(row => row.title === "Collection overdue")'), true);
+evaluate('monitor.resuming = true;');
+assert.equal(evaluate('monitor.warnings().some(row => row.title === "Collection overdue")'), false, 'held while resuming');
+evaluate('monitor.resuming = false; monitor.data.sources = [];');
 console.log('Router watchlist checks passed.');

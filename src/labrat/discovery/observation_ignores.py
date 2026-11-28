@@ -10,14 +10,16 @@ outright: its observation is hidden from discovery (``visibility`` becomes
 Used by: api.observation_actions, collector.store.
 """
 import json
+from urllib.parse import urlsplit
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from labrat.discovery.models import DiscoveredDevice, DiscoveredPort, DiscoverySource, ObservationIgnore
+from labrat.discovery.models import DiscoveredDevice, DiscoveredPort, DiscoverySource, ExporterTarget, ObservationIgnore
 
 CONDITIONS = frozenset({"source-fault", "source-overdue", "wan-stale", "wan-down", "wan-degraded",
                         "server-offline", "device-stale", "port-down", "neighbor-unresolved",
                         "ups-low-battery", "ups-on-battery", "ups-alert", "device",
-                        "router-gateway-down", "router-peer-stale", "router-carp-changed"})
+                        "router-gateway-down", "router-peer-stale", "router-carp-changed",
+                        "sensor-warning", "sensor-alarm"})
 
 IGNORED = "ignored"
 """``DiscoveredDevice.visibility`` of an observation a ``device`` rule hides."""
@@ -75,6 +77,56 @@ def apply_device_ignores(db: Session, source_id: int) -> int:
     return changed
 
 
+def _sensor_target(db: Session, source: DiscoverySource, remote: str, item: object, result: dict) -> tuple[dict, str]:
+    """Check one node_exporter sensor condition's identity (one sensor, not the machine).
+
+    Args:
+        db: Transaction session.
+        source: The source that read the sensor.
+        remote: The node observation's remote ID (a Proxmox source) or the
+            target key (a standalone ``node_exporter`` source).
+        item: The sensor key, ``chip/sensor``.
+        result: The identity so far, completed in place.
+
+    Returns:
+        tuple[dict, str]: Canonical identity and its label.
+
+    Raises:
+        ValueError: The target or sensor is not observed.
+    """
+    if source.kind == "node_exporter":
+        row = db.scalar(select(ExporterTarget).where(ExporterTarget.source_id == source.id,
+                                                     ExporterTarget.target_key == remote))
+        state, label = (_json(row.state_json), urlsplit(remote).hostname or remote) if row is not None else (None, "")
+    else:
+        device = db.scalar(select(DiscoveredDevice).where(
+            DiscoveredDevice.source_id == source.id, DiscoveredDevice.remote_id == remote))
+        state, label = (_json(device.details_json).get("node_sensors"), device.name) if device is not None else (None, "")
+    collectors = state.get("collectors") if isinstance(state, dict) and isinstance(state.get("collectors"), dict) else {}
+    reading = next((reading for block in collectors.values() if isinstance(block, dict)
+                    for reading in block.get("readings") or [] if isinstance(reading, dict) and reading.get("key") == item), None)
+    if not isinstance(item, str) or reading is None:
+        raise ValueError("Sensor is not observed")
+    result.update(device_remote_id=remote, item=item)
+    return result, f"{label} / {reading.get('display') or reading.get('label') or item}"
+
+
+def _json(text: str | None) -> dict:
+    """Decode stored JSON details.
+
+    Args:
+        text: JSON text, or None.
+
+    Returns:
+        dict: The object, or empty when it is not one.
+    """
+    try:
+        value = json.loads(text or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def ignore_target(db: Session, payload: object) -> tuple[dict, str]:
     """Normalize one exact condition and derive its safe display label.
 
@@ -105,6 +157,8 @@ def ignore_target(db: Session, payload: object) -> tuple[dict, str]:
     remote = payload.get("device_remote_id")
     if not isinstance(remote, str) or not remote:
         raise ValueError("Provide a source-scoped device identity")
+    if condition.startswith("sensor-"):
+        return _sensor_target(db, source, remote, payload.get("item"), result)
     device = db.scalar(select(DiscoveredDevice).where(
         DiscoveredDevice.source_id == source.id, DiscoveredDevice.remote_id == remote,
     ))

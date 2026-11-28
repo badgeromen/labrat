@@ -1,0 +1,15 @@
+# Cut from a node_exporter 1.9 page to the families LabRat keeps; names and MACs invented.
+node_hwmon_chip_names{chip="pci0000:00_0000:00:18_3",chip_name="k10temp"} 1
+node_hwmon_chip_names{chip="nvme_nvme0",chip_name="nvme"} 1
+node_hwmon_sensor_label{chip="pci0000:00_0000:00:18_3",label="Tctl",sensor="temp1"} 1
+node_hwmon_sensor_label{chip="pci0000:00_0000:00:18_3",label="Tccd1",sensor="temp3"} 1
+node_hwmon_sensor_label{chip="nvme_nvme0",label="Composite",sensor="temp1"} 1
+node_hwmon_temp_celsius{chip="pci0000:00_0000:00:18_3",sensor="temp1"} 49.25
+node_hwmon_temp_celsius{chip="pci0000:00_0000:00:18_3",sensor="temp3"} 44
+node_hwmon_temp_celsius{chip="nvme_nvme0",sensor="temp1"} 71.85
+node_hwmon_temp_max_celsius{chip="nvme_nvme0",sensor="temp1"} 70.85
+node_hwmon_temp_crit_celsius{chip="nvme_nvme0",sensor="temp1"} 79.85
+node_network_info{address="00:00:5e:00:53:21",adminstate="up",broadcast="ff:ff:ff:ff:ff:ff",device="eno1",duplex="full",ifalias="",operstate="up"} 1
+node_scrape_collector_success{collector="hwmon"} 1
+node_scrape_collector_success{collector="thermal_zone"} 1
+node_uname_info{domainname="(none)",machine="x86_64",nodename="lab-node-2",release="6.8.12-4-pve",sysname="Linux",version="#1"} 1

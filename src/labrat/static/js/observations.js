@@ -15,18 +15,40 @@ const OBSERVATION_LAYOUT_KEY = "labrat.observations.layout";
 /** A press on a panel grip becomes a drag after the pointer moves this far. */
 const OBSERVATION_DRAG_THRESHOLD = 4;
 
+/** Refetch the local cache this often when no collection is due. */
+const OBSERVATION_REFRESH_MILLISECONDS = 15000;
+/** Refetch this often while a source's collection is due but not yet in. */
+const OBSERVATION_DUE_REFRESH_MILLISECONDS = 3000;
+
 /** Return a source's age, expected next scan, and overdue state.
  * @param {object} source - Cached source record.
  * @param {number} now - Current epoch milliseconds.
  * @returns {object} Collection timing and health.
  */
-function observationSourceState(source, now = Date.now()) {
+function observationSourceState(source, now = labratServerNow()) {
     const success = Date.parse(source.last_success_at);
     const attempt = Date.parse(source.last_attempt_at);
     const interval = Number(source.poll_interval_seconds) * 1000;
     const age = Number.isFinite(success) ? Math.max(0, now - success) : Infinity;
     const next = interval > 0 && Number.isFinite(attempt) ? attempt + interval - now : null;
     return { age, next, interval, overdue: next === null ? age > 1800000 : next < -(interval + 60000) };
+}
+
+/** Refetch cadence: soon after a source's next scan falls due, then quickly
+ * until its new collection lands, otherwise every 15 seconds.
+ * @param {Array<object>} sources - Discovery sources from the topology read.
+ * @param {number} now - Current epoch milliseconds on the server's clock.
+ * @returns {number} Milliseconds until the next refetch.
+ */
+function observationRefreshDelay(sources, now = labratServerNow()) {
+    let delay = OBSERVATION_REFRESH_MILLISECONDS;
+    for (const source of sources || []) {
+        const { next, overdue } = observationSourceState(source, now);
+        if (next === null || overdue) continue;
+        // Due already: check again shortly; due soon: just after it falls due.
+        delay = Math.min(delay, next <= 0 ? OBSERVATION_DUE_REFRESH_MILLISECONDS : next + 1000);
+    }
+    return Math.max(1000, delay);
 }
 
 /** Preserve the difference between an explicit link state and missing data.
@@ -42,7 +64,7 @@ function observationPortState(port) {
  * @param {number} now - Current epoch milliseconds.
  * @returns {string} offline, stale, online, or unknown.
  */
-function observationNodeState(node, now = Date.now()) {
+function observationNodeState(node, now = labratServerNow()) {
     const observations = node.observations || [];
     const fresh = observations.filter(item => now - Date.parse(item.last_seen_at) <= 3600000);
     if (!fresh.length) return observations.length ? "stale" : "unknown";
@@ -106,6 +128,8 @@ class ObservationConsole extends LabratWanMonitor {
         this.room = new URL(location.href).searchParams.get("room") || "";
         this.updated = null;
         this.failed = false;
+        /** True from becoming visible until that refetch lands. */
+        this.resuming = false;
         this.ignores = [];
         this.ignoreRevision = 0;
     }
@@ -169,9 +193,16 @@ class ObservationConsole extends LabratWanMonitor {
         document.getElementById("noc-refresh").addEventListener("click", () => this.refresh());
         const tick = async () => {
             if (!document.hidden) await this.refresh();
-            this.timer = setTimeout(tick, 15000);
+            this.timer = setTimeout(tick, observationRefreshDelay(this.data.sources));
         };
-        document.addEventListener("visibilitychange", () => { if (!document.hidden) this.refresh(); });
+        document.addEventListener("visibilitychange", () => {
+            if (document.hidden) return;
+            // Readings fetched before the page was hidden say nothing about
+            // the collector now: hold the heartbeat's overdue state until the
+            // refetch this starts has landed.
+            this.resuming = true;
+            this.refresh();
+        });
         // Source ages tick every second (the source heartbeat panel shows
         // the cache's health; there is no separate live bar, owner).
         setInterval(() => this.renderSources(), 1000);
@@ -200,10 +231,12 @@ class ObservationConsole extends LabratWanMonitor {
             this.gateways = wan.gateways || [];
             this.updated = Date.now();
             this.failed = false;
+            this.resuming = false;
             document.getElementById("noc-error").hidden = true;
             this.render();
         } catch (error) {
             this.failed = true;
+            this.resuming = false;
             this.render();
             const message = document.getElementById("noc-error");
             message.hidden = false;
@@ -270,7 +303,7 @@ class ObservationConsole extends LabratWanMonitor {
             if (source.last_error) add(
                 { condition: "source-fault", source_id: source.id }, "warning", "Collection failed", source.name, facts
             );
-            else if (observationSourceState(source).overdue) add(
+            else if (!this.resuming && observationSourceState(source).overdue) add(
                 { condition: "source-overdue", source_id: source.id }, "warning", "Collection overdue", source.name,
                 facts
             );
@@ -284,7 +317,7 @@ class ObservationConsole extends LabratWanMonitor {
                 "Gateway", gateway.name
             ], ["Source", gateway.source], ["Sampled at", gateway.wan?.sampled_at || "Unknown"],
                 ...((gateway.wan?.uplinks || []).map(link => [link.name, `${link.up ? 'Link up' : 'Link down'} · ${link.active ? 'active' : 'standby'} · ${link.isp || 'ISP not reported'}`]))];
-            const age = Date.now() - Date.parse(gateway.wan?.sampled_at);
+            const age = labratServerNow() - Date.parse(gateway.wan?.sampled_at);
             if (!Number.isFinite(age) || age > 120000) add(
                 deviceTarget("wan-stale", observation), "warning", "WAN reading stale", gateway.name, facts, node
             );
@@ -330,6 +363,19 @@ class ObservationConsole extends LabratWanMonitor {
                     node
                 );
                 if (condition.alerts.length) add(deviceTarget("ups-alert", upsObservation), "warning", "UPS reports a problem", `${node.name} · ${condition.alerts.join(', ')}`, upsFacts, node);
+            }
+            // node_exporter temperatures past their own hardware limits; one
+            // row and one ignore rule per sensor (sensors.js).
+            for (const alert of typeof sensorAlerts === "function" ? sensorAlerts(node) : []) {
+                const reading = alert.reading;
+                const block = Object.values(alert.view.collectors || {}).find(item => (item?.readings || []).includes(reading));
+                add(alert.target, alert.severity, alert.severity === "alarm" ? "Overheating" : "Running hot",
+                    `${node.name} · ${reading.display || reading.label} ${sensorValueText(reading)}`, [
+                        ["Machine", node.name], ["Sensor", `${reading.label} (${reading.chip_name})`],
+                        ["Reading", sensorValueText(reading)],
+                        ["Limit passed", alert.severity === "alarm" ? `Critical ${reading.crit} °C` : `Max ${reading.max} °C`],
+                        ["Read from", alert.view.host || alert.view.source], ["Sampled at", block?.sampled_at || "Unknown"],
+                    ], node);
             }
             if (state === "stale") add(
                 deviceTarget("device-stale", observation), "warning", "Not observed for an hour", node.name, facts, node
@@ -505,6 +551,7 @@ class ObservationConsole extends LabratWanMonitor {
         target.replaceChildren();
         for (const source of this.data.sources) {
             const timing = observationSourceState(source);
+            if (this.resuming) timing.overdue = false;
             const state = source.last_error
                 || timing.overdue
                 ? "warning"
@@ -567,7 +614,7 @@ class ObservationConsole extends LabratWanMonitor {
                 lamps, wanElement("span", "noc-server-count", `${linked}/${nics.length} NICs`)
             );
             const last = Math.max(...server.observations.map(item => Date.parse(item.last_seen_at)).filter(Number.isFinite));
-            tile.append(wanElement("small", "", `Observed ${observationAge(Date.now() - last)} ago`));
+            tile.append(wanElement("small", "", `Observed ${observationAge(labratServerNow() - last)} ago`));
             target.append(tile);
         }
         if (!servers.length) target.append(wanElement("p", "noc-empty", "No servers observed in this scope."));
@@ -587,7 +634,7 @@ class ObservationConsole extends LabratWanMonitor {
             if (!found) continue;
             const { reading } = found;
             const condition = upsCondition(reading);
-            const age = Date.now() - Date.parse(reading.sampled_at);
+            const age = labratServerNow() - Date.parse(reading.sampled_at);
             const stale = !Number.isFinite(age) || age > UPS_STALE_MILLISECONDS;
             const tile = wanElement("a", "noc-ups");
             tile.href = this.deviceUrl(node);
@@ -703,7 +750,7 @@ class ObservationConsole extends LabratWanMonitor {
         for (const gateway of this.scopedGateways()) {
             const card = wanElement("article", "noc-gateway");
             const state = wanStatus(gateway);
-            const age = Date.now() - Date.parse(gateway.wan?.sampled_at);
+            const age = labratServerNow() - Date.parse(gateway.wan?.sampled_at);
             const stale = !Number.isFinite(age) || age > 120000;
             card.dataset.state = stale ? "stale" : state.state;
             // Hero: the internet's state in large type, with the three readings that
@@ -777,12 +824,12 @@ class ObservationConsole extends LabratWanMonitor {
                 continue;
             }
             const sampled = Date.parse(vpn.sampled_at);
-            const fresh = vpn.available && Number.isFinite(sampled) && Date.now() - sampled <= 120000;
+            const fresh = vpn.available && Number.isFinite(sampled) && labratServerNow() - sampled <= 120000;
             if (!fresh) group.append(wanElement("p", "noc-vpn-unavailable", vpn.available
                 ? "VPN readings are stale. Showing the last known state."
                 : "VPN status is unavailable. Last known readings are retained when available."));
             const sampleAge = Number.isFinite(sampled)
-                ? `read ${observationAge(Date.now() - sampled)} ago`
+                ? `read ${observationAge(labratServerNow() - sampled)} ago`
                 : "no successful sample";
             const summary = wanElement("p", "noc-note", `Remote-access sessions: ${vpn.remote_access_sessions ?? 'not reported'} · ${sampleAge}`);
             group.append(summary);
@@ -797,7 +844,7 @@ class ObservationConsole extends LabratWanMonitor {
                 }[connection.state] : "Last known / stale";
                 heading.append(wanElement("strong", "", connection.name), wanElement("span", "noc-tag", label));
                 const elapsed = connection.connected_at ? Math.max(
-                    0, ((fresh ? Date.now() : sampled) / 1000) - connection.connected_at
+                    0, ((fresh ? labratServerNow() : sampled) / 1000) - connection.connected_at
                 ) : null;
                 row.append(heading, wanElement("span", "noc-note", connection.protocol));
                 const traffic = wanElement("div", "noc-vpn-traffic");

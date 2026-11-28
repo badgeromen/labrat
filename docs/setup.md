@@ -69,7 +69,9 @@ Open **Settings** from your name in the header, then **Integrations**.
 Select **+** to open the catalog, choose a category, then the product, such
 as UniFi Network (an API key), Proxmox VE (an API token ID and secret),
 Pi-hole (an application password), or OPNsense (an API key and secret for a
-user with only the privileges [the discovery guide](discovery-adapters.md#opnsense-optional) lists). Use read-only credentials. For Proxmox, `VM.Audit` on `/vms` also lets Discovery
+user with only the privileges [the discovery guide](discovery-adapters.md#opnsense-optional) lists), or
+node_exporter (exporter URLs, for [machine temperatures](discovery-adapters.md#node_exporter-optional)).
+Use read-only credentials. For Proxmox, `VM.Audit` on `/vms` also lets Discovery
 recognize VMs and containers among network clients.
 
 <p>

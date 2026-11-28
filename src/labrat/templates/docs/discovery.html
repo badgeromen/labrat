@@ -1,5 +1,6 @@
 {# Copyright 2026 LabRat contributors. SPDX-License-Identifier: Apache-2.0 #}
 {% extends "docs/base.html" %}
+{% from "docs/_shot.html" import shot %}
 
 {% block title %}LabRat · Discovery guide{% endblock %}
 {% block docs_title %}Discovery{% endblock %}
@@ -8,7 +9,7 @@
 {% block docs_content %}
 <section class="docs-prose">
   <h2>Configured sources</h2>
-  <p>UniFi Network, Proxmox VE, Pi-hole, and OPNsense are the integrations so far. Administrators add and edit these connections in <a href="{{ url_for('docs.setup') }}#setup-integrations-title">Settings → Integrations</a>; LabRat writes them, credentials included, to the private <code>local_config.toml</code>; a whole-install export from Settings includes them. The collector picks up valid changes before its next full scan. An explicit Test connection checks read-only API access without saving changes or running discovery.</p>
+  <p>UniFi Network, Proxmox VE, Pi-hole, and OPNsense are the integrations so far, plus optional <a href="#discovery-node-exporter-title">machine temperatures from node_exporter</a>. Administrators add and edit these connections in <a href="{{ url_for('docs.setup') }}#setup-integrations-title">Settings → Integrations</a>; LabRat writes them, credentials included, to the private <code>local_config.toml</code>; a whole-install export from Settings includes them. The collector picks up valid changes before its next full scan. An explicit Test connection checks read-only API access without saving changes or running discovery.</p>
   <p>Everything else is switched on in <a href="{{ url_for('docs.setup') }}#setup-discovery-title">Settings → Discovery</a>, and service discovery is permission-based: <strong>Network scanning</strong> lists the only subnets LabRat may contact, and nothing outside them is probed, whatever UniFi reports. NUT discovery finds UPS servers there and reads them with list commands only; LabRat never logs in or sends commands to a UPS. MikroTik discovery listens passively for MNDP announcements without sending anything. Announcements do not cross routers, so the collector hears only MikroTiks on its own network segment; for others, run the <a href="#discovery-mndp-listener-title">standalone listener</a> on their segment.</p>
   <pre><code>python -m labrat.collector --once
 python -m labrat.collector --list</code></pre>
@@ -49,6 +50,21 @@ python -m labrat.collector --list</code></pre>
       </tbody>
     </table>
   </div>
+
+  <h2 id="discovery-node-exporter-title">Machine temperatures (node_exporter)</h2>
+  <p>Proxmox's API reports drive temperatures but no CPU, board, or fan sensors. If you run Prometheus's <strong>node_exporter</strong> on a machine, LabRat can read those directly; no Prometheus server is needed. It is optional and off until you turn it on.</p>
+  <ol>
+    <li>On each machine, install the exporter (Debian and Proxmox package it; its hardware sensors are on by default):
+      <pre><code>apt install prometheus-node-exporter
+curl -s http://localhost:9100/metrics | grep node_hwmon_temp_celsius</code></pre>
+      No lines means the board exposes no sensors to Linux; LabRat then shows "No sensors reported".</li>
+    <li>Limit port 9100 to LabRat's address (the node or Proxmox firewall). Without its web config the exporter answers anyone, unauthenticated; with it, it can serve HTTPS and require Basic auth, and LabRat supports both.</li>
+    <li>For Proxmox nodes, edit the Proxmox integration in <a href="{{ url_for('docs.setup') }}#setup-integrations-title">Settings → Integrations</a> and turn on <strong>Read machine temperatures from node_exporter</strong>. LabRat reads each online node at the address the cluster reports, on the port you set. The exporter's login is separate from the Proxmox token.</li>
+    <li>For any other Linux machine, add a <strong>node_exporter</strong> integration with its exporter URLs, one per line. LabRat attaches each to a machine it already knows, by the network addresses the exporter reports, or by hostname when none match. One it cannot place, or that fits two machines, is listed in the integration with the reason and raises nothing.</li>
+  </ol>
+  {{ shot('settings-node-exporter', 'Settings, node_exporter integration: two exporter URLs, a reading interval, and where each shows: the gateway matched by hostname, a backup box that matches no known machine.', 'A node_exporter integration: one exporter shows on the Gateway, one matches no machine LabRat knows.', width=440, height=1500) }}
+  <p>Readings follow your Proxmox live pulls (every 20 seconds by default) or the integration's own interval. Each machine gets a <strong>CPU °C</strong> row on its Cluster card and a <strong>Sensors</strong> list on its node screen and in its device details. A temperature past the hardware's own maximum raises <em>Running hot</em>, and past its critical limit <em>Overheating</em>, on the Observations watchlist and in the room's equipment view; LabRat adds no thresholds of its own. Readings not refreshed for three intervals turn grey as last known and raise nothing.</p>
+  {{ shot('sensors-node', "A node screen's Sensors box: CPU package and cores, an NVMe drive past its maximum in amber, and a fan, each against its hardware limit.", "A node's sensors: the NVMe drive is past its own maximum.", width=358, height=177) }}
 
   <h2 id="discovery-mndp-listener-title">MikroTik on another segment</h2>
   <p>When the collector cannot sit on the MikroTiks' segment (a Kubernetes pod, or a VM on another VLAN), run the standalone listener on a machine that can, and let it report over the API:</p>

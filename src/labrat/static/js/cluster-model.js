@@ -191,7 +191,7 @@
             if (versions.reboot_needed) {
                 add("warn", `${node.name} needs a reboot into kernel ${versions.kernel_installed}.`, nodeHref);
             }
-            const now = Date.now() / 1000;
+            const now = labratServerNow() / 1000;
             for (const cert of node.certificates || []) {
                 const days = cert.not_after ? Math.floor((cert.not_after - now) / 86400) : null;
                 if (days !== null && days < 30) {

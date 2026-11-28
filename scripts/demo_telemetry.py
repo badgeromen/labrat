@@ -478,3 +478,136 @@ def network_snapshot(now: datetime, devices: list[dict], clients: list[dict]) ->
         "wans": [{"id": "wan1", "name": "WAN1"}, {"id": "wan2", "name": "WAN2"}],
         "devices": devices, "clients": clients,
     }
+
+
+def _metrics_page(lines: list[str], nodename: str) -> str:
+    """Wrap invented sensor lines as a node_exporter page.
+
+    Args:
+        lines: ``node_hwmon_*`` and ``node_thermal_zone_temp`` lines.
+        nodename: The machine's hostname.
+
+    Returns:
+        str: The page, with both sensor collectors reporting success.
+    """
+    return "\n".join([*lines, 'node_scrape_collector_success{collector="hwmon"} 1',
+                      'node_scrape_collector_success{collector="thermal_zone"} 1',
+                      f'node_uname_info{{nodename="{nodename}"}} 1']) + "\n"
+
+
+def _intel(package: float, cores: list[float], drive: float, drive_max: float = 81.85) -> list[str]:
+    """Sensor lines for an Intel board: CPU package and cores, an NVMe drive, and a fan.
+
+    Args:
+        package: The CPU package temperature.
+        cores: Core temperatures.
+        drive: The NVMe composite temperature.
+        drive_max: The NVMe's own maximum.
+
+    Returns:
+        list[str]: Page lines.
+    """
+    chip = "platform_coretemp_0"
+    lines = [f'node_hwmon_chip_names{{chip="{chip}",chip_name="coretemp"}} 1',
+             'node_hwmon_chip_names{chip="nvme_nvme0",chip_name="nvme"} 1',
+             'node_hwmon_chip_names{chip="platform_nct6775_656",chip_name="nct6798"} 1',
+             f'node_hwmon_sensor_label{{chip="{chip}",label="Package id 0",sensor="temp1"}} 1',
+             f'node_hwmon_temp_celsius{{chip="{chip}",sensor="temp1"}} {package}',
+             f'node_hwmon_temp_max_celsius{{chip="{chip}",sensor="temp1"}} 80',
+             f'node_hwmon_temp_crit_celsius{{chip="{chip}",sensor="temp1"}} 100',
+             'node_hwmon_sensor_label{chip="nvme_nvme0",label="Composite",sensor="temp1"} 1',
+             f'node_hwmon_temp_celsius{{chip="nvme_nvme0",sensor="temp1"}} {drive}',
+             f'node_hwmon_temp_max_celsius{{chip="nvme_nvme0",sensor="temp1"}} {drive_max}',
+             'node_hwmon_temp_crit_celsius{chip="nvme_nvme0",sensor="temp1"} 84.85',
+             'node_hwmon_fan_rpm{chip="platform_nct6775_656",sensor="fan2"} 1180']
+    for number, value in enumerate(cores):
+        lines += [f'node_hwmon_sensor_label{{chip="{chip}",label="Core {number * 4}",sensor="temp{number + 2}"}} 1',
+                  f'node_hwmon_temp_celsius{{chip="{chip}",sensor="temp{number + 2}"}} {value}',
+                  f'node_hwmon_temp_max_celsius{{chip="{chip}",sensor="temp{number + 2}"}} 80',
+                  f'node_hwmon_temp_crit_celsius{{chip="{chip}",sensor="temp{number + 2}"}} 100']
+    return lines
+
+
+def _amd(tctl: float, drive: float) -> list[str]:
+    """Sensor lines for an AMD mini PC: Tctl and an NVMe drive.
+
+    Args:
+        tctl: The CPU control temperature.
+        drive: The NVMe composite temperature.
+
+    Returns:
+        list[str]: Page lines.
+    """
+    chip = "pci0000:00_0000:00:18_3"
+    return [f'node_hwmon_chip_names{{chip="{chip}",chip_name="k10temp"}} 1',
+            f'node_hwmon_sensor_label{{chip="{chip}",label="Tctl",sensor="temp1"}} 1',
+            f'node_hwmon_temp_celsius{{chip="{chip}",sensor="temp1"}} {tctl}',
+            'node_hwmon_chip_names{chip="nvme_nvme0",chip_name="nvme"} 1',
+            'node_hwmon_sensor_label{chip="nvme_nvme0",label="Composite",sensor="temp1"} 1',
+            f'node_hwmon_temp_celsius{{chip="nvme_nvme0",sensor="temp1"}} {drive}',
+            'node_hwmon_temp_max_celsius{chip="nvme_nvme0",sensor="temp1"} 81.85',
+            'node_hwmon_temp_crit_celsius{chip="nvme_nvme0",sensor="temp1"} 84.85']
+
+
+#: Each node's invented sensors: pve3's NVMe runs past its own maximum.
+_NODE_SENSORS = {
+    "pve1": lambda: _intel(54, [51, 56], 47.85),
+    "pve2": lambda: _intel(61, [58, 63], 52.85),
+    "pve3": lambda: _intel(66, [62, 69], 83.85),
+    "mini1": lambda: _amd(48.5, 44.85),
+    "mini2": lambda: _amd(52.25, 46.85),
+    "mini3": lambda: _amd(57.75, 49.85),
+}
+
+
+def _state(page: str, host: str, now: datetime) -> dict:
+    """Read an invented page through the collector's own parser and state rules.
+
+    Args:
+        page: The node_exporter page.
+        host: The exporter's host, for the readings' source.
+        now: When it was read.
+
+    Returns:
+        dict: The stored target state (``collector/exporter.py``).
+    """
+    from labrat.collector import exporter
+    state = exporter.apply_snapshot(None, exporter.parse(page), now)
+    # Readings stay current for a quarter hour, so screenshots have time.
+    state.update(requested_at=now.isoformat(), cadence_seconds=300, url_host=host)
+    return state
+
+
+def node_sensors(name: str, now: datetime) -> dict | None:
+    """Build a demo node's ``node_sensors`` telemetry (Proxmox mode).
+
+    Args:
+        name: The node name.
+        now: When the readings were taken.
+
+    Returns:
+        dict | None: The stored state, or None for a node without sensors.
+    """
+    lines = _NODE_SENSORS.get(name)
+    return _state(_metrics_page(lines(), name), f"192.0.2.{50 + list(_NODE_SENSORS).index(name)}", now) if lines else None
+
+
+def exporter_targets(now: datetime) -> dict[str, dict]:
+    """The demo's standalone node_exporter targets and their stored states.
+
+    The gateway's exporter matches by hostname (the demo's MACs are all
+    locally administered); the backup box matches no machine LabRat knows.
+
+    Args:
+        now: When the readings were taken.
+
+    Returns:
+        dict[str, dict]: Stored state by target key.
+    """
+    gateway = ['node_thermal_zone_temp{type="x86_pkg_temp",zone="1"} 49.5',
+               'node_thermal_zone_temp{type="acpitz",zone="0"} 41']
+    backup = ['node_hwmon_chip_names{chip="platform_coretemp_0",chip_name="coretemp"} 1',
+              'node_hwmon_sensor_label{chip="platform_coretemp_0",label="Package id 0",sensor="temp1"} 1',
+              'node_hwmon_temp_celsius{chip="platform_coretemp_0",sensor="temp1"} 43']
+    return {"http://gateway.example.lan:9100/metrics": _state(_metrics_page(gateway, "gateway"), "gateway.example.lan", now),
+            "http://backup.example.lan:9100/metrics": _state(_metrics_page(backup, "backup"), "backup.example.lan", now)}

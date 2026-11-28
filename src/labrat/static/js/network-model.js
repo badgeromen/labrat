@@ -206,7 +206,7 @@
      * @returns {{key: string, label: string, tone: string}} key is
      *     `never`, `recent`, `stale`, or `idle`; tone is a lamp tone.
      */
-    function peerState(peer, now = Date.now()) {
+    function peerState(peer, now = labratServerNow()) {
         // Callers pass the reading's own time for a last-known reading.
         if (!peer.handshake) {
             return { key: "never", label: "never connected", tone: "off" };

@@ -152,7 +152,10 @@
     </main>
 
     <footer class="site-footer">
-      <span class="readout">LabRat {{ app_version }}</span>
+      <span class="readout">LabRat
+        {%- if app_build.commit_url %} <a href="{{ app_build.commit_url }}" title="Commit {{ app_build.commit }}" rel="noopener">{{ app_version }}</a>
+        {%- else %} {{ app_version }}{% endif %}
+        {%- if app_build.pull %} · #{{ app_build.pull }}{% endif %}</span>
       <span aria-hidden="true">·</span>
       <span>Local-first homelab inventory</span>
       <span aria-hidden="true">·</span>

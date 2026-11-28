@@ -36,6 +36,8 @@ from labrat.instance import LeaseLost
 
 
 _LOGGER = logging.getLogger(__name__)
+#: The collector's default full-scan interval, for a one-off run (``--once``).
+DEFAULT_SCAN_SECONDS = 60
 
 
 
@@ -115,6 +117,8 @@ def poll_once(
         )))
     for source_record in sources:
         adapter = adapters.get(source_record.kind)
+        if source_record.kind == "node_exporter":
+            continue  # Read with the other exporters after the scan (collect_exporters).
         if adapter is None:
             _LOGGER.info("No registered adapter for source kind %s", source_record.kind)
             continue
@@ -269,6 +273,10 @@ def poll_once(
     if isinstance(adapter, UniFiAdapter):
         for parent in unifi:
             poll_clients(sessions, parent, adapter, sources_config["unifi"][parent.config_name], interval_seconds)
+    # Optional machine temperatures: every node_exporter target, after the
+    # cluster refresh has stored the Proxmox nodes' addresses.
+    from labrat.collector.exporter_collection import collect_exporters
+    collect_exporters(sessions, config, interval_seconds or DEFAULT_SCAN_SECONDS)
     return completed
 
 

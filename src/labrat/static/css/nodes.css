@@ -116,9 +116,21 @@
 .is-area-maint { grid-area: maint; }
 .is-area-certs { grid-area: certs; }
 .is-area-traces { grid-area: traces; }
+.is-area-sensors { grid-area: sensors; }
+
+/* A node with node_exporter readings adds a Sensors box (nodes.js sensorsModule). */
+.diag-deck:has(.is-area-sensors) {
+    grid-template-areas:
+        "core   clock  svc"
+        "load   boot   maint"
+        "mem    boot   certs"
+        "net    mmap   sensors"
+        "drives pci    traces";
+}
 
 @media (min-width: 1400px) {
-    .diag-deck {
+    .diag-deck,
+    .diag-deck:has(.is-area-sensors) {
         grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr);
         grid-template-areas: none;
         gap: var(--space-2);
@@ -911,12 +923,28 @@
             "certs  maint"
             "traces traces";
     }
+
+    .diag-deck:has(.is-area-sensors) {
+        grid-template-areas:
+            "core    clock"
+            "svc     load"
+            "boot    mem"
+            "boot    net"
+            "mmap    drives"
+            "pci     maint"
+            "certs   sensors"
+            "traces  traces";
+    }
 }
 
 @media (max-width: 640px) {
     .diag-deck {
         grid-template-columns: minmax(0, 1fr);
         grid-template-areas: "core" "clock" "load" "mem" "net" "drives" "svc" "boot" "mmap" "pci" "maint" "certs" "traces";
+    }
+
+    .diag-deck:has(.is-area-sensors) {
+        grid-template-areas: "core" "clock" "load" "mem" "net" "drives" "svc" "boot" "mmap" "pci" "maint" "certs" "sensors" "traces";
     }
 
     .diag-boot,
@@ -1011,6 +1039,15 @@
     align-items: center;
     gap: var(--space-2);
     outline: none;
+}
+
+.diag-sensor {
+    grid-template-columns: auto minmax(0, 7.5rem) minmax(0, 1fr) 4.2rem;
+}
+
+.diag-sensor.is-stale .diag-figure,
+.diag-sensor.is-stale .diag-cert-name {
+    color: var(--color-text-muted);
 }
 
 .diag-cert-name {

@@ -546,6 +546,8 @@ class DeviceDetails {
         }
         const ups = typeof upsReading === "function" ? upsReading(node) : null;
         if (ups) target.append(this.renderUps(ups.reading));
+        // Optional node_exporter temperatures and fans (sensors.js).
+        if (typeof sensorReadings === "function" && node.sensors?.length) target.append(this.renderSensors(node));
         // A Proxmox node or guest adds its cluster details, drawn with
         // widgets, when the page loads device-cluster.js (it fills in once
         // the cluster API answers and stays hidden for anything else).
@@ -827,6 +829,36 @@ class DeviceDetails {
     }
 
     /**
+     * Render a machine's node_exporter readings, each against its own
+     * hardware limits; readings no longer current read "last known".
+     *
+     * @param {object} node - Device record with `sensors`.
+     * @returns {HTMLElement} The Sensors section.
+     */
+    renderSensors(node) {
+        const section = deviceText("section", "device-sensor-details", "");
+        section.append(deviceText("h4", "", "Sensors"));
+        const list = deviceText("dl", "device-detail-list", "");
+        const empty = [];
+        for (const view of node.sensors) {
+            const rows = sensorReadings(view);
+            if (!rows.length) empty.push(sensorEmptyText(view));
+            for (const { reading, current, sampledAt } of rows) {
+                const severity = current ? sensorSeverity(reading) : null;
+                const limits = [reading.max ? `max ${reading.max} °C` : "", reading.crit ? `critical ${reading.crit} °C` : ""]
+                    .filter(Boolean).join(", ");
+                const row = this.detailRow(list, reading.display || reading.label,
+                    `${sensorValueText(reading)}${limits ? ` (${limits})` : ""}${current ? "" : ` · last known, ${sensorReadAgo(sampledAt)}`}`);
+                row.dataset.level = !current ? "stale" : severity || "ok";
+                row.title = `${reading.label} · ${reading.chip_name} · from ${view.host || "node_exporter"}`;
+            }
+        }
+        for (const text of empty) list.append(deviceText("p", "device-muted", text));
+        section.append(list);
+        return section;
+    }
+
+    /**
      * Describe a UPS's latest NUT readings: state, battery, runtime, load,
      * power, voltages, alerts, and where the reading came from.
      *
@@ -1042,7 +1074,7 @@ class DeviceDetails {
             head.append(icon, name);
             item.append(head);
             const since = Number(connection.connected_at) > 0
-                ? `up ${deviceAgeReadout(Date.now() - Number(connection.connected_at) * 1000)}` : "";
+                ? `up ${deviceAgeReadout(labratServerNow() - Number(connection.connected_at) * 1000)}` : "";
             const line = [
                 `↓ ${rate(connection.rx_bps)}`, `↑ ${rate(connection.tx_bps)}`, since
             ].filter(Boolean).join(" · ");

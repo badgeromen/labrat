@@ -278,6 +278,30 @@
     }
 
     /**
+     * The CPU temperature row, when the node has node_exporter readings with
+     * CPU evidence (sensors.js); greyed when they are not current.
+     * @param {object} node Node view with `sensors`.
+     * @returns {HTMLElement|null} The row, or null.
+     */
+    function cpuTemperatureRow(node) {
+        const cpu = typeof sensorCpu === "function" ? sensorCpu(node) : null;
+        if (!cpu) return null;
+        const reading = cpu.reading;
+        const limit = reading.crit || reading.max || 100;
+        const tone = !cpu.current ? "is-stale" : cpu.severity === "alarm" ? "is-alarm" : cpu.severity === "warning" ? "is-warning" : "";
+        const tipLines = [
+            `${node.name} CPU temperature`, `${reading.display || reading.label} ${sensorValueText(reading)}`,
+            reading.max ? `Max ${reading.max} °C` : null, reading.crit ? `Critical ${reading.crit} °C` : null,
+            cpu.current ? null : "Last known: not read recently",
+        ].filter(Boolean);
+        return el("div", { class: "cluster-node-row" }, [
+            el("span", { class: "cluster-node-key", text: "CPU °C" }),
+            meter({ total: limit, used: Math.min(reading.value, limit), label: tipLines.join(", "), tone, tip: tipLines }),
+            el("strong", { class: `cluster-node-figure${cpu.current ? "" : " is-stale"}`, text: sensorValueText(reading) }),
+        ]);
+    }
+
+    /**
      * One node's small-multiple card for the Summary.
      * @param {object} source Source view.
      * @param {object} node Node view.
@@ -302,6 +326,7 @@
                 area(node.history || [], { field: "cpu",  label: `${node.name} CPU`, compact: true }),
                 el("strong", { class: "cluster-node-figure", text: percent(node.cpu) }),
             ]),
+            cpuTemperatureRow(node),
             el("div", { class: "cluster-node-row" }, [
                 el("span", { class: "cluster-node-key", text: "Memory" }),
                 meter({
