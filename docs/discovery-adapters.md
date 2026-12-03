@@ -743,6 +743,18 @@ failing, or no data, with the reasons) come from `labrat/machine_health.py`:
   available, or drive data no longer current; with no current node_exporter
   reading it shows *no data since* the last good read.
 
+The same page's diskstats counters (`node_disk_io_time_seconds_total`,
+`node_disk_read_bytes_total`, `node_disk_written_bytes_total`; kernel
+counters, so no drive is touched and no extra request is made) give each
+whole disk its busy share and read and write rates between two reads.
+Partitions, loop, zram, ram, and device-mapper or md devices are left out
+unless they are all there is. They pair with the smartctl_exporter drives
+by device name: each bay's activity lamp on the drive shelves blinks at
+its own drive's rate (a CSS animation, still only refreshed with the page;
+no motion with reduced motion), its tooltip gives the busy share and
+speeds, and the shelf header shows the machine's total. Proxmox nodes keep
+their node-wide I/O pressure reading.
+
 ZFS pool details come from an optional node_exporter **textfile** (any
 script run by a timer that writes `zpool` output as metrics into
 node_exporter's `--collector.textfile.directory`). When the page carries

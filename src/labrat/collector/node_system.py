@@ -21,6 +21,8 @@ The stored block (``state["system"]``)::
      node_exporter's ``--collector.cpu.info``), "filesystems": [FS, ...] | None,
      "pools": [POOL, ...] | None, "disks": [{"device", "rotational"}] | None,
      "gpus": [{"chip", "power_w", "power_cap_w"}],
+     "disk_counters": {"time", "devices": {DEVICE: {"io", "read", "written"}}},
+     "disk_io": {DEVICE: {"busy", "read_bps", "write_bps"}} | None,
      "history": [{"t", "cpu", "mem", "n"}, ...]}
     FS = {"mount", "device", "fstype", "size", "avail", "readonly", "error"}
     POOL = {"name", "state", "health", "size", "alloc", "free", "estimated",
@@ -41,6 +43,13 @@ machine also serves a node_exporter textfile with ``zfs_pool_*`` families
 drives (shaped like the Proxmox integration's ``vdevs``), their error
 counters, and its last scrub or resilver.
 
+``disk_io`` is each whole disk's busy share (0..1) and read and write
+rates between this read and the last, from the kernel's diskstats counters
+on the same page (``node_disk_io_time_seconds_total``,
+``read_bytes_total``, ``written_bytes_total``): no request beyond the
+usual read. Partitions, loop, zram, ram, and device-mapper or md devices
+are left out unless nothing else is listed.
+
 A part whose node_exporter collector did not report success is None
 (unknown), never an empty list, and the collector is named in ``errors``.
 ZFS is the exception: node_exporter reports its collector as failed on a
@@ -50,6 +59,7 @@ machine without ZFS, so a failed ``zfs`` collector means no pools.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import re
 from typing import Any
 
 #: The node_exporter families this module reads.
@@ -60,6 +70,7 @@ FAMILIES = frozenset({
     "node_filesystem_readonly", "node_filesystem_device_error", "node_zfs_zpool_state", "node_os_info",
     "node_uname_info", "node_dmi_info", "node_disk_info", "node_hwmon_chip_names",
     "node_hwmon_power_average_watt", "node_hwmon_power_cap_watt", "node_scrape_collector_success", "node_cpu_info",
+    "node_disk_io_time_seconds_total", "node_disk_read_bytes_total", "node_disk_written_bytes_total",
     *(f"zfs_pool_{name}" for name in (
         "info", "size_bytes", "allocated_bytes", "free_bytes", "fragmentation_ratio", "dedup_ratio",
         "scan_end_timestamp_seconds", "scan_repaired_bytes", "scan_errors", "scan_in_progress", "data_errors",
@@ -89,6 +100,12 @@ SKIP_MOUNT_PREFIXES = (
 
 #: hwmon chips that are graphics cards.
 GPU_CHIPS = frozenset({"amdgpu", "radeon", "nouveau", "i915", "xe"})
+
+#: Disk counter families, by the short name kept.
+DISK_COUNTERS = {"node_disk_io_time_seconds_total": "io", "node_disk_read_bytes_total": "read",
+                 "node_disk_written_bytes_total": "written"}
+#: Block devices that are not whole physical disks.
+_NOT_WHOLE = re.compile(r"^(loop|zram|ram|dm-|md|sr|fd)\d*|^nvme\d+n\d+p\d+$|^mmcblk\d+p\d+$|^[shvx]d[a-z]+\d+$")
 
 #: ZFS pool states node_exporter reports, lower case.
 POOL_STATES = ("online", "degraded", "faulted", "offline", "removed", "unavail", "suspended")
@@ -151,6 +168,7 @@ class Accumulator:
         self.cpu_model: str | None = None
         self.cores: set[tuple[str, str]] = set()
         self.zfs: dict[str, dict[str, Any]] = {}
+        self.io: dict[str, dict[str, float]] = {}
 
     def add(self, name: str, labels: dict[str, str], value: float | None) -> None:
         """Take one sample.
@@ -200,6 +218,10 @@ class Accumulator:
             if labels.get("chip"):
                 part = "power_w" if name.endswith("average_watt") else "power_cap_w"
                 self.power.setdefault(labels["chip"], {})[part] = value
+        elif name in DISK_COUNTERS:
+            device = _text(labels.get("device"))
+            if device and value is not None and (device in self.io or len(self.io) < MAX_DISKS):
+                self.io.setdefault(device, {})[DISK_COUNTERS[name]] = value
         elif name.startswith("zfs_pool_"):
             self._zfs(name.removeprefix("zfs_pool_"), labels, value)
         else:
@@ -279,7 +301,59 @@ class Accumulator:
             "disks": [{"device": device, "rotational": rotational} for device, rotational in sorted(self.disks.items())]
             if ok.get("diskstats") else None,
             "gpus": gpus,
+            "disk_counters": _disk_counters(self.io, now) if ok.get("diskstats") is not False else None,
         }
+
+
+def _disk_counters(io: dict[str, dict[str, float]], clock: float | None) -> dict | None:
+    """Keep the whole disks' counters, for the next read's rates.
+
+    Args:
+        io: Counters by device.
+        clock: ``node_time_seconds``, or None.
+
+    Returns:
+        dict | None: ``{"time", "devices"}``, or None without counters.
+    """
+    devices = {device: values for device, values in io.items() if len(values) == len(DISK_COUNTERS)}
+    whole = {device: values for device, values in devices.items() if not _NOT_WHOLE.match(device)}
+    chosen = whole or devices
+    return {"time": clock, "devices": dict(sorted(chosen.items()))} if chosen else None
+
+
+def _disk_io(previous: Any, counters: dict | None, seconds: float | None) -> dict | None:
+    """Each disk's busy share and rates between two reads.
+
+    Args:
+        previous: The last read's ``disk_counters``.
+        counters: This read's.
+        seconds: Time between the reads, or None.
+
+    Returns:
+        dict | None: ``{device: {"busy", "read_bps", "write_bps"}}``, or
+            None without two good reads. A device whose counters went
+            backwards (a reboot) is left out.
+    """
+    if not isinstance(previous, dict) or not counters or not isinstance(previous.get("devices"), dict):
+        return None
+    if isinstance(previous.get("time"), (int, float)) and counters.get("time"):
+        seconds = counters["time"] - previous["time"]
+    if not seconds or seconds <= 0 or seconds > 3600:
+        return None
+    found = {}
+    for device, now in counters["devices"].items():
+        before = previous["devices"].get(device)
+        if not isinstance(before, dict):
+            continue
+        try:
+            deltas = {key: now[key] - float(before[key]) for key in ("io", "read", "written")}
+        except (KeyError, TypeError, ValueError):
+            continue
+        if any(value < 0 for value in deltas.values()):
+            continue
+        found[device] = {"busy": round(min(1.0, deltas["io"] / seconds), 4),
+                         "read_bps": int(deltas["read"] / seconds), "write_bps": int(deltas["written"] / seconds)}
+    return found or None
 
 
 def _whole(value: float | None) -> int | None:
@@ -550,7 +624,14 @@ def fold(previous: dict | None, parts: dict, now: datetime) -> dict:
     previous = previous if isinstance(previous, dict) else {}
     cpu = _busy(previous.get("cpu_counters"), parts.get("cpu_counters"))
     block = {key: value for key, value in parts.items()}
+    elapsed = None
+    try:
+        elapsed = (now - datetime.fromisoformat(previous["sampled_at"])).total_seconds()
+    except (KeyError, TypeError, ValueError):
+        pass
     block.update(sampled_at=_iso(now), available=True, error=None, cpu=cpu,
+                 disk_io=_disk_io(previous.get("disk_counters") if previous.get("available") is not False else None,
+                                  parts.get("disk_counters"), elapsed),
                  history=_history(previous.get("history"), now, cpu, parts.get("memory")))
     if block.get("uptime_seconds") is None and block.get("boot_time"):
         # Without the time collector, the read time stands in for the clock.

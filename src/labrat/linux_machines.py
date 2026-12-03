@@ -128,6 +128,10 @@ def _drives(state: dict | None, system: dict, filesystems: list[dict], pools: li
             if drive:
                 where = f"in pool {pool['name']}" + (f" ({group})" if group and vdev.get("depth") else "")
                 members.setdefault(drive, where)
+    # Live I/O (node_exporter diskstats), by the drive smartctl names.
+    current_io = system.get("available") is True
+    io = {base_device(name) or name: value for name, value in (system.get("disk_io") or {}).items()
+          if isinstance(value, dict)}
     rotational = {base_device(disk.get("device") or ""): disk.get("rotational")
                   for disk in system.get("disks") or [] if isinstance(disk, dict)}
     drives = []
@@ -139,10 +143,29 @@ def _drives(state: dict | None, system: dict, filesystems: list[dict], pools: li
         disk["boot"] = any(mount in BOOT_MOUNTS for mount in on)
         disk["used"] = ", ".join([*([members[disk["device"]]] if disk["device"] in members else []), *on]) \
             or "not mounted"
+        disk["io"] = io.get(disk["device"]) if current_io else None
         if not disk.get("type") and rotational.get(disk["device"]) is not None:
             disk["type"] = "hdd" if rotational[disk["device"]] else "ssd"
         drives.append(disk)
     return drives
+
+
+def _io_total(system: dict) -> dict | None:
+    """The machine's whole-disk I/O between its last two reads.
+
+    Args:
+        system: The node_exporter ``system`` block.
+
+    Returns:
+        dict | None: ``busy`` (the busiest disk's share), ``read_bps``,
+            ``write_bps`` (summed), and ``disks``; None without rates.
+    """
+    rates = [value for value in (system.get("disk_io") or {}).values() if isinstance(value, dict)]
+    if not rates:
+        return None
+    return {"busy": max(item.get("busy") or 0 for item in rates),
+            "read_bps": sum(item.get("read_bps") or 0 for item in rates),
+            "write_bps": sum(item.get("write_bps") or 0 for item in rates), "disks": len(rates)}
 
 
 def _gpus(sensors: list[dict], system: dict, nvidia: list[dict] | None = None, nvidia_current: bool = False) -> list[dict]:
@@ -296,6 +319,7 @@ def machine_view(name: str, host: str, node: tuple[DiscoverySource, ExporterTarg
         "uptime": system.get("uptime_seconds") if current else None, "loadavg": system.get("load") if current else None,
         "history": [{"t": point["t"], "cpu": point.get("cpu"), "mem": point.get("mem")}
                     for point in system.get("history") or [] if isinstance(point, dict) and "t" in point],
+        "disk_io": _io_total(system) if current else None,
         "storage": _storage(name, filesystems, pools), "zfs": pools, "disks": drives if smart else None,
         "os": os_info.get("name"), "kernel": os_info.get("kernel"), "arch": os_info.get("arch"),
         "board": system.get("board"), "filesystems": filesystems,

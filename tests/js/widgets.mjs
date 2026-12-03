@@ -270,6 +270,21 @@ assert.equal(everyDrive.health.tone, 'warn');
 assert.equal(everyDrive.health.key.map((entry) => `${entry.label}:${entry.slot}`).join(), 'rbd:1,tank (node-a):2');
 assert.ok(everyDrive.health.found.some((item) => /node-a sdb: 70 pending: plan a replacement/.test(item.text)));
 
+// A Linux machine's real disk I/O: each bay follows its own drive, the header shows the total.
+const ioSource = { nodes: [{ name: 'box', history: [], disk_io: { busy: 0.3, read_bps: 2097152, write_bps: 1048576, disks: 2 }, disks: [
+  { path: '/dev/sda', type: 'hdd', size: 1, smart: {}, io: { busy: 0.3, read_bps: 2097152, write_bps: 1048576 } },
+  { path: '/dev/sdb', type: 'hdd', size: 1, smart: {}, io: { busy: 0, read_bps: 0, write_bps: 0 } },
+  { path: '/dev/sdc', type: 'ssd', size: 1, smart: {} },
+] }] };
+const ioDrives = Z.clusterDrives(ioSource).chassis[0];
+assert.equal(ioDrives.aside, 'I/O busy · 3 MiB/s');
+assert.deepEqual(ioDrives.groups[0].bays.map((bay) => bay.activity.level), ['busy', 'idle', 'busy']);
+assert.equal(ioDrives.groups[0].bays[2].activity.source.startsWith("the machine's disks"), true);
+assert.equal(Z.nodeBusyness({ history: [] }).total, undefined);
+assert.equal(W.shelfInternals.blinkSeconds(0), 9);
+assert.equal(W.shelfInternals.blinkSeconds(0.5) < 0.4, true);
+assert.equal(W.shelfInternals.blinkSeconds(0.01), 2.5);
+
 // A node's drives as one flat list for its faceplate, same order as the overview.
 assert.equal(Z.drivesByNode(drivesSource).get('node-a').map((bay) => bay.label).join(), 'nvme0n1,sda,OSD 3,sdc');
 
