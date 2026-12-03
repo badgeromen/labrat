@@ -248,6 +248,11 @@
     font: 600 var(--text-sm) var(--font-mono);
 }
 
+.machine-gpu.is-nvidia .machine-pool-name strong {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
 .machine-gpu.is-nvidia .machine-pool-name span {
     overflow: hidden;
     min-width: 0;
