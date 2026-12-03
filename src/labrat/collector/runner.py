@@ -117,8 +117,8 @@ def poll_once(
         )))
     for source_record in sources:
         adapter = adapters.get(source_record.kind)
-        if source_record.kind == "node_exporter":
-            continue  # Read with the other exporters after the scan (collect_exporters).
+        if source_record.kind in ("node_exporter", "smartctl_exporter"):
+            continue  # Read with the other exporters after the scan (collect_exporters, smartctl.collect).
         if adapter is None:
             _LOGGER.info("No registered adapter for source kind %s", source_record.kind)
             continue
@@ -277,6 +277,9 @@ def poll_once(
     # cluster refresh has stored the Proxmox nodes' addresses.
     from labrat.collector.exporter_collection import collect_exporters
     collect_exporters(sessions, config, interval_seconds or DEFAULT_SCAN_SECONDS)
+    # Optional drive health: every smartctl_exporter target due this scan.
+    from labrat.collector import smartctl
+    smartctl.collect(sessions, config, interval_seconds or DEFAULT_SCAN_SECONDS)
     return completed
 
 

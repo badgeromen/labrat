@@ -36,7 +36,7 @@ from labrat.collector import identity
 from labrat.collector.http import JsonGetClient, controller_url, tls_verification, unifi_network_root
 from labrat.collector.sources import DERIVED_SOURCE_PARENTS, configured_sources
 from labrat.database import as_utc
-from labrat.discovery.models import DiscoverySource, DiscoveredDevice
+from labrat.discovery.models import DiscoverySource, DiscoveredDevice, ExporterTarget
 from labrat.placement import DevicePlacement
 from labrat.models import User
 from labrat.discovery.neighbor_matches import saved_neighbor_matches
@@ -266,7 +266,7 @@ def _target_lines(text: str) -> list[str]:
 
 
 def _check_exporter(kind: str, settings: dict) -> None:
-    """Validate node_exporter settings with the collector's own readers.
+    """Validate node_exporter and smartctl_exporter settings with the collector's own readers.
 
     Args:
         kind: The integration kind.
@@ -275,6 +275,7 @@ def _check_exporter(kind: str, settings: dict) -> None:
     Raises:
         IntegrationError: A target URL, port, interval, or CA bundle is invalid.
     """
+    from labrat.collector import smartctl
     from labrat.collector.exporter_collection import proxmox_exporter, standalone_exporter
     bundle = settings.get("exporter_ca_bundle")
     if kind == "proxmox" and bundle:
@@ -287,6 +288,8 @@ def _check_exporter(kind: str, settings: dict) -> None:
             proxmox_exporter(settings)
         elif kind == "node_exporter":
             standalone_exporter(settings)
+        elif kind == smartctl.KIND:
+            smartctl.options(settings)
     except ValueError as exc:
         raise IntegrationError("Use exporter URLs like http://machine.example:9100, without credentials, "
                                "a query, or a fragment (at most 64).") from exc
@@ -461,7 +464,8 @@ def panel_context(path: Path, db: Session, *, kind: str | None = None, name: str
             revision = submitted.get("revision", revision)
         editor["category"] = DEFINITIONS[kind]["category"]
         editor["has_address"] = has_address(kind)
-        editor["exporter_targets"] = _exporter_targets(db, source) if kind == "node_exporter" and source else []
+        editor["exporter_targets"] = (_exporter_targets(db, source) if kind == "node_exporter" else
+                                      _smartctl_targets(db, source) if kind == "smartctl_exporter" else []) if source else []
         editor["fields"] = field_views(DEFINITIONS[kind]["fields"], settings, submitted)
         for field in editor["fields"]:
             if field["definition"]["key"] == "url":
@@ -850,6 +854,8 @@ def test_connection(kind: str, settings: dict) -> tuple[bool, str]:
     definition = DEFINITIONS[kind]["test"]
     if kind == "node_exporter":
         return _test_exporter(settings)
+    if kind == "smartctl_exporter":
+        return _test_smartctl(settings)
     if definition.get("style") == "adapter":
         # Integrations whose sign-in is not one header (Pi-hole v6 sessions)
         # or whose reads must pass the adapter's own allowlist (OPNsense)
@@ -922,11 +928,41 @@ def _test_exporter(settings: dict) -> tuple[bool, str]:
     return True, f"Connection successful. The first exporter answered with {note}."
 
 
+def _test_smartctl(settings: dict) -> tuple[bool, str]:
+    """Read the first smartctl_exporter target once, returning a safe result.
+
+    Args:
+        settings: The submitted, validated settings.
+
+    Returns:
+        tuple[bool, str]: Whether it answered with a smartctl_exporter page,
+            and a safe message.
+    """
+    from labrat.collector import exporter, smartctl
+    try:
+        options = smartctl.options(settings)
+    except ValueError:
+        return False, "Check the exporter URLs first."
+    if not options["targets"]:
+        return False, "Add an exporter URL first."
+    target = exporter.Target(options["targets"][0], options["auth"], options["verify"], None)
+    outcome = exporter.run_batch([target], smartctl.DEADLINE_SECONDS, parser=smartctl.parse,
+                                 read_seconds=smartctl.READ_SECONDS)[0]
+    if outcome.status != "read" or not isinstance(outcome.snapshot, dict):
+        messages = {"tls": "Certificate verification failed. Check the exporter certificate or the certificate settings.",
+                    "timeout": "The exporter did not respond in time.", "connection": "The exporter could not be reached.",
+                    "not metrics": "That address did not answer with smartctl_exporter metrics.",
+                    "http 401": "The exporter refused the credentials.", "http 403": "The exporter refused access."}
+        return False, messages.get(outcome.error or "", "The exporter returned an unexpected response.")
+    count = len(outcome.snapshot["drives"])
+    return True, f"Connection successful. The first exporter reports {count} drive{'s' if count != 1 else ''}."
+
+
 #: Why a node_exporter target shows on no machine, as Settings says it.
 TARGET_REASONS = {
     "mac": "Matched by network address", "hostname": "Matched by hostname",
-    "ambiguous": "Not shown: its addresses or hostname fit more than one machine",
-    "unmatched": "Not shown: no known machine has its addresses or hostname",
+    "ambiguous": "On the Cluster page under Linux machines; not on a discovered device: its addresses or hostname fit more than one",
+    "unmatched": "On the Cluster page under Linux machines; no discovered device has its addresses or hostname yet",
     "duplicate": "Not shown: this machine is already read another way",
 }
 
@@ -954,4 +990,36 @@ def _exporter_targets(db: Session, source: DiscoverySource) -> list[dict]:
                      "matched": report["reason"] in ("mac", "hostname"),
                      "reason": TARGET_REASONS.get(report["reason"], ""),
                      "error": ", ".join(sorted(errors)) or None})
+    return rows
+
+
+def _smartctl_targets(db: Session, source: DiscoverySource) -> list[dict]:
+    """List a smartctl_exporter source's targets with where each one shows.
+
+    Args:
+        db: Open read session.
+        source: The smartctl_exporter source.
+
+    Returns:
+        list[dict]: As ``_exporter_targets``: ``target``, ``machine`` (name
+            or None), ``matched``, ``reason``, and ``error``.
+    """
+    from labrat.linux_machines import machines
+    by_target = {}
+    for machine in machines(db):
+        smart = (machine.get("exporters") or {}).get("smart") or {}
+        if smart.get("target"):
+            by_target[smart["target"]] = machine
+    rows = []
+    for row in db.scalars(select(ExporterTarget).where(ExporterTarget.source_id == source.id)
+                          .order_by(ExporterTarget.target_key)):
+        machine = by_target.get(row.target_key) or {}
+        smart = (machine.get("exporters") or {}).get("smart") or {}
+        drives = len(machine.get("disks") or [])
+        paired = bool((machine.get("exporters") or {}).get("node"))
+        rows.append({"target": row.target_key, "machine": machine.get("name"), "matched": bool(machine),
+                     "reason": (f"{drives} drive{'s' if drives != 1 else ''}; "
+                                + ("paired with the node_exporter on the same host" if paired
+                                   else "no node_exporter on this host, so it shows as a machine of its own")),
+                     "error": smart.get("error")})
     return rows
