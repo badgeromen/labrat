@@ -23,8 +23,9 @@ the other's old readings current. The same pass also hands the families
 it; their block is ``state["system"]``. GPU readings (``amdgpu`` and other
 graphics chips) are labelled ``GPU``.
 
-Used by: collector.exporter_collection, collector.smartctl,
-exporter_targets, integrations, linux_machines, machine_health.
+Used by: collector.exporter_collection, collector.nvidia,
+collector.smartctl, exporter_targets, integrations, linux_machines,
+machine_health.
 """
 
 from __future__ import annotations

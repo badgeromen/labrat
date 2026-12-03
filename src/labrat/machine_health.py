@@ -23,14 +23,26 @@ Drives (smartctl_exporter, or the Proxmox integration's SMART records):
   cable); entries in the drive's error log.
 
 Pools: ONLINE ok; DEGRADED warning; any other state failing; 90 % or more
-allocated, warning. Filesystems: 90 % or more full, read-only, or
+allocated, warning. Where the zfs textfile reports them: data errors,
+failing; any member's read, write, or checksum errors, or errors in the
+last scrub or resilver, a warning; the last scrub over 35 days ago (or
+none on record), a warning. Filesystems: 90 % or more full, read-only, or
 unreadable, warning.
 
-Machines: unknown when node_exporter has no current reading ("no data
-since ..."); otherwise the worst of their drives, pools, and filesystems,
-plus: a temperature at or over its hardware critical limit is failing, at
-or over its maximum a warning; under 10 % of memory available, a warning;
-drive data that is no longer current, a warning.
+NVIDIA graphics cards (nvidia_gpu_exporter, which does not report the
+cards' own slowdown or shutdown temperatures):
+
+- warning: at or over 85 °C (memory at or over 95 °C, when reported);
+  clocks held down by heat (hardware or software thermal slowdown);
+  the hardware power brake engaged.
+
+Machines: unknown when their main exporter (node_exporter, else the drive
+or graphics-card exporter) has no current reading ("no data since ...");
+otherwise the worst of their drives, pools, filesystems, and graphics
+cards, plus: a temperature at or over its hardware critical limit is
+failing, at or over its maximum a warning; under 10 % of memory
+available, a warning; drive or graphics-card data that is no longer
+current, a warning.
 
 Used by: api.cluster, linux_machines.
 """
@@ -50,7 +62,13 @@ WEAR_NOTE = 50
 WEAR_WARN = 80
 TEMP_WARN = {"nvme": 60, "ssd": 55, "hdd": 50}
 FULL_WARN = 0.9
+#: Days after the last scrub before a pool is a warning.
+SCRUB_DAYS = 35
 MEMORY_LOW = 0.1
+#: NVIDIA card limits, °C (nvidia-smi's slowdown point is near 90 °C on
+#: consumer cards; the exporter does not report it).
+GPU_TEMP_WARN = 85
+GPU_MEMORY_TEMP_WARN = 95
 #: Sector counters that mean data the drive could not read or had to move.
 SECTOR_COUNTERS = (
     ("reallocated_sectors", "reallocated sector"), ("pending_sectors", "pending sector"),
@@ -185,12 +203,15 @@ def drive_health(disk: dict) -> dict:
     return verdict(found)
 
 
-def pool_health(pool: dict) -> dict:
+def pool_health(pool: dict, now: datetime | None = None) -> dict:
     """Judge one ZFS pool.
 
     Args:
         pool: ``name``, ``state`` (or ``health``), and optionally ``size``
-            and ``alloc``.
+            and ``alloc``; from the zfs textfile (``collector/node_system.py``)
+            also ``vdevs``, ``data_errors``, ``scan_errors``, ``scan_end``,
+            and ``scan_in_progress``.
+        now: The time to judge the last scrub's age at.
 
     Returns:
         dict: The verdict.
@@ -206,6 +227,28 @@ def pool_health(pool: dict) -> dict:
     size, alloc = _number(pool.get("size")), _number(pool.get("alloc"))
     if size and alloc is not None and alloc / size >= FULL_WARN:
         found.append(reason("warning", f"{alloc / size:.0%} allocated"))
+    if pool.get("data_errors") is True:
+        found.append(reason("failing", "ZFS reports permanent data errors"))
+    if "scan_errors" in pool:  # Only the zfs textfile reports these keys.
+        for vdev in pool.get("vdevs") or []:
+            counts = [(vdev.get(key) or 0, word) for key, word in (("read", "read"), ("write", "write"),
+                                                                    ("cksum", "checksum"))]
+            if isinstance(vdev, dict) and vdev.get("leaf") and any(count for count, _ in counts):
+                found.append(reason("warning", f"{vdev.get('name')}: " + ", ".join(
+                    _plural(count, f"{word} error") for count, word in counts if count)))
+        if isinstance(pool.get("scan_errors"), int) and pool["scan_errors"] > 0:
+            found.append(reason("warning", f"last {pool.get('scan_kind') or 'scan'} found "
+                                + _plural(pool["scan_errors"], "error")))
+        if not pool.get("scan_in_progress"):
+            try:
+                end = datetime.fromisoformat(pool["scan_end"]) if isinstance(pool.get("scan_end"), str) else None
+            except ValueError:
+                end = None
+            days = ((now or datetime.now(timezone.utc)) - end).days if end else None
+            if end is None:
+                found.append(reason("warning", "no scrub on record"))
+            elif days > SCRUB_DAYS:
+                found.append(reason("warning", f"no scrub in {days} days"))
     return verdict(found)
 
 
@@ -228,6 +271,29 @@ def filesystem_health(filesystem: dict) -> dict:
         found.append(reason("warning", "could not be read"))
     if filesystem.get("readonly"):
         found.append(reason("warning", "mounted read-only"))
+    return verdict(found)
+
+
+def gpu_health(card: dict) -> dict:
+    """Judge one NVIDIA graphics card.
+
+    Args:
+        card: A card record (``collector/nvidia.py``).
+
+    Returns:
+        dict: The verdict.
+    """
+    found = []
+    temp = _number(card.get("temperature_c"))
+    if temp is not None and temp >= GPU_TEMP_WARN:
+        found.append(reason("warning", f"{temp:.0f} °C (limit {GPU_TEMP_WARN} °C)"))
+    memory = _number(card.get("memory_temperature_c"))
+    if memory is not None and memory >= GPU_MEMORY_TEMP_WARN:
+        found.append(reason("warning", f"memory {memory:.0f} °C (limit {GPU_MEMORY_TEMP_WARN} °C)"))
+    if card.get("thermal_slowdown"):
+        found.append(reason("warning", f"clocks held down by heat ({card['thermal_slowdown']} thermal slowdown)"))
+    if card.get("power_brake"):
+        found.append(reason("warning", "hardware power brake engaged"))
     return verdict(found)
 
 
@@ -285,15 +351,16 @@ def _since(what: str, stamp: Any) -> str:
 def machine_health(*, current: bool, last_read: Any, drives: list[dict], pools: list[dict],
                    filesystems: list[dict], sensors: list[dict], memory: dict | None = None,
                    drives_current: bool | None = None, drives_read: Any = None, error: str | None = None,
-                   now: datetime | None = None) -> dict:
+                   now: datetime | None = None, gpus: list[dict] | None = None, gpus_current: bool | None = None,
+                   gpus_read: Any = None, source: str = "node_exporter") -> dict:
     """Judge a whole machine from its parts.
 
     Each part is judged here too and its verdict stored on it
     (``part["verdict"]``), so the pages show the same words.
 
     Args:
-        current: Whether its node_exporter reading is current.
-        last_read: When node_exporter was last read successfully (ISO), or None.
+        current: Whether its main exporter's reading is current.
+        last_read: When it was last read successfully (ISO), or None.
         drives: Drive records.
         pools: ZFS pool records.
         filesystems: Filesystem records.
@@ -304,6 +371,11 @@ def machine_health(*, current: bool, last_read: Any, drives: list[dict], pools: 
         drives_read: When the drives were last read (ISO), or None.
         error: The last failure kind (``timeout``, ``http 401``), or None.
         now: The time to judge sensor currency at.
+        gpus: NVIDIA card records, or None.
+        gpus_current: Whether card data is current; None when the machine
+            has no graphics-card exporter (or it is the main one).
+        gpus_read: When the cards were last read (ISO), or None.
+        source: The main exporter, named in "no data" reasons.
 
     Returns:
         dict: The verdict.
@@ -314,19 +386,27 @@ def machine_health(*, current: bool, last_read: Any, drives: list[dict], pools: 
         name = str(disk.get("path") or disk.get("device") or "drive").removeprefix("/dev/")
         found.extend({**item, "part": name} for item in disk["verdict"]["reasons"])
     for pool in pools:
-        pool["verdict"] = pool_health(pool)
+        pool["verdict"] = pool_health(pool, now)
         found.extend({**item, "part": f"pool {pool.get('name')}"} for item in pool["verdict"]["reasons"])
     for filesystem in filesystems:
         filesystem["verdict"] = filesystem_health(filesystem)
         found.extend({**item, "part": filesystem.get("mount")} for item in filesystem["verdict"]["reasons"])
+    for card in gpus or []:
+        card["verdict"] = gpu_health(card)
+        name = str(card.get("name") or "graphics card")
+        # Last-known card readings raise nothing: heat is only news while current.
+        if gpus_current is not False:
+            found.extend({**item, "part": name} for item in card["verdict"]["reasons"])
     if drives_current is False:
         found.append(reason("warning", _since("no drive data", drives_read), "drives"))
+    if gpus_current is False:
+        found.append(reason("warning", _since("no graphics-card data", gpus_read), "graphics cards"))
     if not current:
         text = _since("no data", last_read) + (f" ({error})" if error else "")
         # Last known parts stay listed, but a machine that cannot be read is
         # unknown, unless what was last known was already failing.
         stale = [item for item in found if item["level"] == "failing"]
-        return verdict([reason("unknown", text, "node_exporter"), *stale], unknown=True)
+        return verdict([reason("unknown", text, source), *stale], unknown=True)
     found.extend(sensor_reasons(sensors, now))
     if memory and _number(memory.get("total")) and _number(memory.get("available")) is not None:
         left = memory["available"] / memory["total"]

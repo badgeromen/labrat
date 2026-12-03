@@ -15,8 +15,8 @@ Every target due in a poll goes into one batch with one deadline
 (``collector/exporter.py``). Full scans read every target; fast polls read
 those whose own cadence has come round. See ``planning/specs/node-exporter.md``.
 
-Used by: collector.__main__, collector.runner, collector.smartctl,
-integrations.
+Used by: collector.__main__, collector.nvidia, collector.runner,
+collector.smartctl, integrations.
 """
 
 from __future__ import annotations

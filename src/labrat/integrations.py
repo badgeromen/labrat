@@ -266,7 +266,7 @@ def _target_lines(text: str) -> list[str]:
 
 
 def _check_exporter(kind: str, settings: dict) -> None:
-    """Validate node_exporter and smartctl_exporter settings with the collector's own readers.
+    """Validate node_exporter, smartctl_exporter, and nvidia_gpu_exporter settings with the collector's own readers.
 
     Args:
         kind: The integration kind.
@@ -275,7 +275,7 @@ def _check_exporter(kind: str, settings: dict) -> None:
     Raises:
         IntegrationError: A target URL, port, interval, or CA bundle is invalid.
     """
-    from labrat.collector import smartctl
+    from labrat.collector import nvidia, smartctl
     from labrat.collector.exporter_collection import proxmox_exporter, standalone_exporter
     bundle = settings.get("exporter_ca_bundle")
     if kind == "proxmox" and bundle:
@@ -290,6 +290,8 @@ def _check_exporter(kind: str, settings: dict) -> None:
             standalone_exporter(settings)
         elif kind == smartctl.KIND:
             smartctl.options(settings)
+        elif kind == nvidia.KIND:
+            nvidia.options(settings)
     except ValueError as exc:
         raise IntegrationError("Use exporter URLs like http://machine.example:9100, without credentials, "
                                "a query, or a fragment (at most 64).") from exc
@@ -465,7 +467,9 @@ def panel_context(path: Path, db: Session, *, kind: str | None = None, name: str
         editor["category"] = DEFINITIONS[kind]["category"]
         editor["has_address"] = has_address(kind)
         editor["exporter_targets"] = (_exporter_targets(db, source) if kind == "node_exporter" else
-                                      _smartctl_targets(db, source) if kind == "smartctl_exporter" else []) if source else []
+                                      _paired_targets(db, source, "smart") if kind == "smartctl_exporter" else
+                                      _paired_targets(db, source, "gpu") if kind == "nvidia_gpu_exporter" else []) \
+            if source else []
         editor["fields"] = field_views(DEFINITIONS[kind]["fields"], settings, submitted)
         for field in editor["fields"]:
             if field["definition"]["key"] == "url":
@@ -856,6 +860,8 @@ def test_connection(kind: str, settings: dict) -> tuple[bool, str]:
         return _test_exporter(settings)
     if kind == "smartctl_exporter":
         return _test_smartctl(settings)
+    if kind == "nvidia_gpu_exporter":
+        return _test_nvidia(settings)
     if definition.get("style") == "adapter":
         # Integrations whose sign-in is not one header (Pi-hole v6 sessions)
         # or whose reads must pass the adapter's own allowlist (OPNsense)
@@ -958,6 +964,40 @@ def _test_smartctl(settings: dict) -> tuple[bool, str]:
     return True, f"Connection successful. The first exporter reports {count} drive{'s' if count != 1 else ''}."
 
 
+def _test_nvidia(settings: dict) -> tuple[bool, str]:
+    """Read the first nvidia_gpu_exporter target once, returning a safe result.
+
+    Args:
+        settings: The submitted, validated settings.
+
+    Returns:
+        tuple[bool, str]: Whether it answered with an nvidia_gpu_exporter
+            page whose nvidia-smi run worked, and a safe message.
+    """
+    from labrat.collector import exporter, nvidia
+    try:
+        options = nvidia.options(settings)
+    except ValueError:
+        return False, "Check the exporter URLs first."
+    if not options["targets"]:
+        return False, "Add an exporter URL first."
+    target = exporter.Target(options["targets"][0], options["auth"], options["verify"], None)
+    outcome = exporter.run_batch([target], nvidia.DEADLINE_SECONDS, parser=nvidia.parse,
+                                 read_seconds=nvidia.READ_SECONDS)[0]
+    if outcome.status != "read" or not isinstance(outcome.snapshot, dict):
+        messages = {"tls": "Certificate verification failed. Check the exporter certificate or the certificate settings.",
+                    "timeout": "The exporter did not respond in time.", "connection": "The exporter could not be reached.",
+                    "not metrics": "That address did not answer with nvidia_gpu_exporter metrics.",
+                    "http 401": "The exporter refused the credentials.", "http 403": "The exporter refused access."}
+        return False, messages.get(outcome.error or "", "The exporter returned an unexpected response.")
+    if outcome.snapshot.get("error"):
+        return False, "The exporter answered, but its nvidia-smi run failed. Check the NVIDIA driver on that machine."
+    names = [card["name"] for card in outcome.snapshot["cards"] if card.get("name")]
+    count = len(outcome.snapshot["cards"])
+    listed = f": {', '.join(names)}" if names else ""
+    return True, f"Connection successful. The first exporter reports {count} graphics card{'s' if count != 1 else ''}{listed}."
+
+
 #: Why a node_exporter target shows on no machine, as Settings says it.
 TARGET_REASONS = {
     "mac": "Matched by network address", "hostname": "Matched by hostname",
@@ -993,12 +1033,14 @@ def _exporter_targets(db: Session, source: DiscoverySource) -> list[dict]:
     return rows
 
 
-def _smartctl_targets(db: Session, source: DiscoverySource) -> list[dict]:
-    """List a smartctl_exporter source's targets with where each one shows.
+def _paired_targets(db: Session, source: DiscoverySource, slot: str) -> list[dict]:
+    """List a smartctl_exporter or nvidia_gpu_exporter source's targets with where each one shows.
 
     Args:
         db: Open read session.
-        source: The smartctl_exporter source.
+        source: The source.
+        slot: Its machines' ``exporters`` key: ``smart`` (drives) or
+            ``gpu`` (NVIDIA cards).
 
     Returns:
         list[dict]: As ``_exporter_targets``: ``target``, ``machine`` (name
@@ -1007,19 +1049,22 @@ def _smartctl_targets(db: Session, source: DiscoverySource) -> list[dict]:
     from labrat.linux_machines import machines
     by_target = {}
     for machine in machines(db):
-        smart = (machine.get("exporters") or {}).get("smart") or {}
-        if smart.get("target"):
-            by_target[smart["target"]] = machine
+        block = (machine.get("exporters") or {}).get(slot) or {}
+        if block.get("target"):
+            by_target[block["target"]] = machine
     rows = []
     for row in db.scalars(select(ExporterTarget).where(ExporterTarget.source_id == source.id)
                           .order_by(ExporterTarget.target_key)):
         machine = by_target.get(row.target_key) or {}
-        smart = (machine.get("exporters") or {}).get("smart") or {}
-        drives = len(machine.get("disks") or [])
+        block = (machine.get("exporters") or {}).get(slot) or {}
+        if slot == "smart":
+            count, noun = len(machine.get("disks") or []), "drive"
+        else:
+            count, noun = sum(1 for gpu in machine.get("gpus") or [] if gpu.get("vendor") == "nvidia"), "graphics card"
         paired = bool((machine.get("exporters") or {}).get("node"))
         rows.append({"target": row.target_key, "machine": machine.get("name"), "matched": bool(machine),
-                     "reason": (f"{drives} drive{'s' if drives != 1 else ''}; "
+                     "reason": (f"{count} {noun}{'s' if count != 1 else ''}; "
                                 + ("paired with the node_exporter on the same host" if paired
                                    else "no node_exporter on this host, so it shows as a machine of its own")),
-                     "error": smart.get("error")})
+                     "error": block.get("error")})
     return rows

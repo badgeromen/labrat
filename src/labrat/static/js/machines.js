@@ -4,7 +4,8 @@
  * @file Machine health on the Cluster page (templates/private/cluster.html):
  * the Health tab (every machine at a glance, from every source), and the
  * Summary, Nodes, and Storage tabs of the plain Linux machines that
- * node_exporter and smartctl_exporter read (labrat/linux_machines.py).
+ * node_exporter, smartctl_exporter, and nvidia_gpu_exporter read
+ * (labrat/linux_machines.py).
  *
  * Each node carries its verdict, `health` = {status, reasons}, worked out on
  * the server (labrat/machine_health.py), so every view says the same thing:
@@ -180,6 +181,9 @@
         } else {
             parts.push("no drive exporter");
         }
+        if (exporters.gpu) {
+            parts.push(exporters.gpu.read_at ? `GPUs ${ago(exporters.gpu.read_at)}` : "GPUs never read");
+        }
         return parts.join(" · ");
     }
 
@@ -210,6 +214,14 @@
             sensorValueText(reading), cpu.current ? "" : "is-stale"));
         }
         for (const gpu of node.gpus || []) {
+            if (gpu.vendor === "nvidia") {
+                if (typeof gpu.temperature === "number") {
+                    const fresh = live && gpu.current !== false;
+                    rows.push(cardRow(`${gpu.name} °C`, tempMeter(gpu.temperature, 100, nvidiaLines(gpu), fresh),
+                        `${Math.round(gpu.temperature)} °C`, fresh ? "" : "is-stale"));
+                }
+                continue;
+            }
             const value = typeof gpu.hotspot === "number" ? gpu.hotspot : gpu.edge;
             if (typeof value !== "number") {
                 continue;
@@ -373,7 +385,7 @@
         const groups = sources.filter((source) => source.nodes.length).map((source) => panel(
             sources.length > 1 ? (source.cluster && source.cluster.name) || source.name : "Machines",
             [el("div", { class: "machine-grid" }, source.nodes.map((node) => machineCard(node, nodeHref(base, node))))],
-            { hue: "compute", aside: `${source.nodes.length} machine${source.nodes.length === 1 ? "" : "s"} · ${source.kind === "linux" ? "node_exporter and smartctl_exporter" : "Proxmox"}` },
+            { hue: "compute", aside: `${source.nodes.length} machine${source.nodes.length === 1 ? "" : "s"} · ${source.kind === "linux" ? "node_exporter, smartctl_exporter, and nvidia_gpu_exporter" : "Proxmox"}` },
         ));
         root.replaceChildren(
             healthTiles(nodes),
@@ -548,6 +560,56 @@
     }
 
     /**
+     * An NVIDIA card's tooltip lines.
+     * @param {object} gpu An NVIDIA card (`vendor` "nvidia").
+     * @returns {string[]} Lines.
+     */
+    function nvidiaLines(gpu) {
+        const verdict = gpu.verdict || { reasons: [] };
+        return [
+            `${gpu.name} · ${gpu.model || "NVIDIA"}`,
+            `${gpu.temperature ?? "—"} °C${typeof gpu.memory === "number" ? ` · memory ${gpu.memory} °C` : ""}${typeof gpu.fan_percent === "number" ? ` · fan ${gpu.fan_percent}%` : ""}`,
+            typeof gpu.power_w === "number" ? `${gpu.power_w} W of ${gpu.power_cap_w ?? "?"} W` : "",
+            typeof gpu.utilization === "number" ? `${gpu.utilization}% busy` : "",
+            typeof gpu.memory_total === "number" ? `${bytes(gpu.memory_used)} of ${bytes(gpu.memory_total)} video memory` : "",
+            gpu.driver ? `Driver ${gpu.driver}` : "",
+            ...(verdict.reasons || []).map((reason) => `${reason.level}: ${reason.text}`),
+            gpu.current === false ? "Last known reading" : "",
+        ].filter(Boolean);
+    }
+
+    /**
+     * One NVIDIA card's readout on the node screen.
+     * @param {object} gpu An NVIDIA card.
+     * @param {object} parts nodes.js's parts.
+     * @returns {HTMLElement} The card's block.
+     */
+    function nvidiaCard(gpu, parts) {
+        const verdict = gpu.verdict || { status: "unknown", reasons: [] };
+        const status = gpu.current === false ? "unknown" : verdict.status;
+        const fan = typeof gpu.fan_percent === "number" ? `${gpu.fan_percent}%${gpu.fan_percent === 0 ? " (stopped)" : ""}` : "—";
+        const block = el("div", { class: `machine-gpu is-nvidia is-${status}`, tabindex: 0 }, [
+            el("p", { class: "machine-pool-name" }, [
+                lamp(TONES[status] || "off", WORDS[status] || status),
+                el("strong", { text: gpu.name }), el("span", { text: ` ${gpu.model || "NVIDIA"}` }),
+            ]),
+            parts.readout([
+                ["Temp", typeof gpu.temperature === "number" ? `${Math.round(gpu.temperature)} °C` : "—"],
+                typeof gpu.memory === "number" ? ["Memory", `${Math.round(gpu.memory)} °C`] : null,
+                ["Fan", fan],
+                ["Power", typeof gpu.power_w === "number" ? `${gpu.power_w} W of ${gpu.power_cap_w ?? "?"} W` : "—"],
+                ["Busy", typeof gpu.utilization === "number" ? `${gpu.utilization}%` : "—"],
+                ["VRAM", typeof gpu.memory_total === "number" ? `${bytes(gpu.memory_used)} of ${bytes(gpu.memory_total)}` : "—"],
+                ["Driver", gpu.driver || "—"],
+            ].filter(Boolean)),
+            ...(verdict.reasons || []).filter(() => gpu.current !== false).map((reason) =>
+                el("p", { class: `machine-gpu-reason is-${reason.level}`, text: reason.text })),
+        ]);
+        tip(block, nvidiaLines(gpu));
+        return block;
+    }
+
+    /**
      * Graphics cards: temperatures, fan, and power.
      * @param {object} node Node view.
      * @param {object} parts nodes.js's parts.
@@ -555,7 +617,7 @@
      */
     function gpuModule(node, parts) {
         const gpus = node.gpus || [];
-        return parts.module("SYS-06", "Graphics", gpus.length ? gpus.map((gpu) => el("div", { class: "machine-gpu" }, [
+        return parts.module("SYS-06", "Graphics", gpus.length ? gpus.map((gpu) => gpu.vendor === "nvidia" ? nvidiaCard(gpu, parts) : el("div", { class: "machine-gpu" }, [
             el("p", { class: "machine-pool-name" }, [el("strong", { text: gpu.name })]),
             parts.readout([
                 ["Edge", typeof gpu.edge === "number" ? `${Math.round(gpu.edge)} °C` : "—"],
@@ -564,7 +626,7 @@
                 ["Power", typeof gpu.power_w === "number" ? `${gpu.power_w} W of ${gpu.power_cap_w ?? "?"} W` : "—"],
                 ["Fan", typeof gpu.fan_rpm === "number" ? `${Math.round(gpu.fan_rpm)} rpm${gpu.fan_rpm === 0 ? " (stopped)" : ""}` : "—"],
             ]),
-        ])) : [el("p", { class: "diag-muted", text: "No GPU sensors (hwmon). NVIDIA cards do not report through hwmon." })],
+        ])) : [el("p", { class: "diag-muted", text: "No GPU sensors (hwmon). NVIDIA cards do not report through hwmon: add an nvidia_gpu_exporter URL (Settings, Integrations)." })],
         { aside: `${gpus.length} GPU${gpus.length === 1 ? "" : "s"}` });
     }
 

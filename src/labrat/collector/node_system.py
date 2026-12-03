@@ -24,7 +24,22 @@ The stored block (``state["system"]``)::
      "history": [{"t", "cpu", "mem", "n"}, ...]}
     FS = {"mount", "device", "fstype", "size", "avail", "readonly", "error"}
     POOL = {"name", "state", "health", "size", "alloc", "free", "estimated",
-            "datasets"}
+            "datasets"}, plus with the zfs textfile below: "frag" (%),
+            "dedup", "vdevs": [{"name", "state", "depth", "leaf", "read",
+            "write", "cksum"}], "scan" (zpool's words), "scan_kind",
+            "scan_end" (ISO), "scan_repaired", "scan_errors",
+            "scan_in_progress", "data_errors", "errors"
+
+node_exporter's own ZFS collector reports only a pool's state. When the
+machine also serves a node_exporter textfile with ``zfs_pool_*`` families
+(``zfs_pool_info{pool,health}``, ``zfs_pool_size_bytes``,
+``allocated_bytes``, ``free_bytes``, ``fragmentation_ratio``,
+``dedup_ratio``, ``scan_end_timestamp_seconds{kind}``,
+``scan_repaired_bytes{kind}``, ``scan_errors{kind}``,
+``scan_in_progress``, ``data_errors``, ``device_info{vdev,device,state}``,
+``device_errors{device,kind}``), a pool gets its real size, its member
+drives (shaped like the Proxmox integration's ``vdevs``), their error
+counters, and its last scrub or resilver.
 
 A part whose node_exporter collector did not report success is None
 (unknown), never an empty list, and the collector is named in ``errors``.
@@ -45,7 +60,13 @@ FAMILIES = frozenset({
     "node_filesystem_readonly", "node_filesystem_device_error", "node_zfs_zpool_state", "node_os_info",
     "node_uname_info", "node_dmi_info", "node_disk_info", "node_hwmon_chip_names",
     "node_hwmon_power_average_watt", "node_hwmon_power_cap_watt", "node_scrape_collector_success", "node_cpu_info",
+    *(f"zfs_pool_{name}" for name in (
+        "info", "size_bytes", "allocated_bytes", "free_bytes", "fragmentation_ratio", "dedup_ratio",
+        "scan_end_timestamp_seconds", "scan_repaired_bytes", "scan_errors", "scan_in_progress", "data_errors",
+        "device_info", "device_errors")),
 })
+#: Most member devices kept per pool (textfile ``zfs_pool_device_info``).
+MAX_POOL_DEVICES = 64
 
 #: Collectors whose failure leaves a part unknown, with the part they feed.
 COLLECTOR_PARTS = {
@@ -129,6 +150,7 @@ class Accumulator:
         self.power: dict[str, dict[str, float | None]] = {}
         self.cpu_model: str | None = None
         self.cores: set[tuple[str, str]] = set()
+        self.zfs: dict[str, dict[str, Any]] = {}
 
     def add(self, name: str, labels: dict[str, str], value: float | None) -> None:
         """Take one sample.
@@ -178,8 +200,41 @@ class Accumulator:
             if labels.get("chip"):
                 part = "power_w" if name.endswith("average_watt") else "power_cap_w"
                 self.power.setdefault(labels["chip"], {})[part] = value
+        elif name.startswith("zfs_pool_"):
+            self._zfs(name.removeprefix("zfs_pool_"), labels, value)
         else:
             self.single[name] = value
+
+    def _zfs(self, name: str, labels: dict[str, str], value: float | None) -> None:
+        """Take one sample of the zfs textfile families.
+
+        Args:
+            name: The family name without ``zfs_pool_``.
+            labels: Its labels.
+            value: Its value.
+        """
+        pool = _text(labels.get("pool"))
+        if not pool or (pool not in self.zfs and len(self.zfs) >= MAX_POOLS):
+            return
+        record = self.zfs.setdefault(pool, {"devices": {}, "scans": {}})
+        if name == "info":
+            if value == 1:
+                record["health"] = (_text(labels.get("health")) or "").upper() or None
+        elif name in ("device_info", "device_errors"):
+            device = _text(labels.get("device"))
+            if not device or (device not in record["devices"] and len(record["devices"]) >= MAX_POOL_DEVICES):
+                return
+            entry = record["devices"].setdefault(device, {})
+            if name == "device_info":
+                entry.update(vdev=_text(labels.get("vdev")), state=(_text(labels.get("state")) or "").upper() or None)
+            elif labels.get("kind") in ("read", "write", "checksum"):
+                entry[labels["kind"]] = _whole(value)
+        elif name.startswith("scan_") and name != "scan_in_progress":
+            kind = labels.get("kind") if labels.get("kind") in ("scrub", "resilver") else None
+            if kind:
+                record["scans"].setdefault(kind, {})[name.removeprefix("scan_")] = value
+        else:
+            record[name] = value
 
     def finish(self) -> dict:
         """Shape what was read into a block's parts (without times).
@@ -211,7 +266,7 @@ class Accumulator:
         now = self.single.get("node_time_seconds") if ok.get("time") else None
         uptime = int(now - boot) if boot and now and now >= boot else None
         filesystems = _filesystems(self.filesystems) if ok.get("filesystem") else None
-        pools = _pools(self.pools, filesystems or []) if ok.get("zfs") else []
+        pools = _pools(self.pools if ok.get("zfs") else {}, filesystems or [], self.zfs)
         gpus = [{"chip": chip, "power_w": _round(parts.get("power_w")), "power_cap_w": _round(parts.get("power_cap_w"))}
                 for chip, parts in sorted(self.power.items()) if self.chips.get(chip) in GPU_CHIPS]
         return {
@@ -298,8 +353,11 @@ def _filesystems(found: dict[tuple[str, str, str], dict[str, float | None]]) -> 
     return sorted(by_device.values(), key=lambda item: item["mount"])[:MAX_FILESYSTEMS]
 
 
-def _pools(states: dict[str, str], filesystems: list[dict]) -> list[dict]:
+def _pools(states: dict[str, str], filesystems: list[dict], textfile: dict[str, dict] | None = None) -> list[dict]:
     """Describe each ZFS pool: its state, and its space from mounted datasets.
+
+    A pool the zfs textfile describes gets its real figures instead
+    (:func:`_textfile_pool`).
 
     node_exporter does not report a pool's size. Each mounted dataset's
     filesystem size is what it holds plus the pool's free space, so the
@@ -310,11 +368,16 @@ def _pools(states: dict[str, str], filesystems: list[dict]) -> list[dict]:
     Args:
         states: State by pool name (blank when no state reads 1).
         filesystems: The machine's data filesystems.
+        textfile: The zfs textfile's samples by pool, or None.
 
     Returns:
         list[dict]: Pools sorted by name.
     """
     pools = []
+    textfile = textfile or {}
+    for name in textfile:
+        if name not in states and len(states) < MAX_POOLS:
+            states = {**states, name: ""}
     for name, state in sorted(states.items()):
         datasets = [item for item in filesystems if item["fstype"] == "zfs"
                     and (item["device"] == name or item["device"].startswith(name + "/"))]
@@ -324,7 +387,80 @@ def _pools(states: dict[str, str], filesystems: list[dict]) -> list[dict]:
         pools.append({"name": name, "state": health, "health": health,
                       "size": used + free if used is not None and free is not None else None,
                       "alloc": used, "free": free, "estimated": True, "datasets": len(datasets)})
+        if name in textfile:
+            _textfile_pool(pools[-1], textfile[name])
     return pools
+
+
+def _textfile_pool(pool: dict, record: dict) -> None:
+    """Fill a pool from the zfs textfile's samples.
+
+    Args:
+        pool: The pool, updated in place.
+        record: Its samples (``Accumulator._zfs``).
+    """
+    if pool["health"] == "UNKNOWN" and record.get("health"):
+        pool["health"] = pool["state"] = record["health"]
+    size, alloc, free = (_whole(record.get(key)) for key in ("size_bytes", "allocated_bytes", "free_bytes"))
+    if size:
+        pool.update(size=size, alloc=alloc, free=free if free is not None else size - (alloc or 0), estimated=False)
+    frag = record.get("fragmentation_ratio")
+    pool["frag"] = int(round(frag * 100)) if frag is not None and 0 <= frag <= 1 else None
+    dedup = record.get("dedup_ratio")
+    pool["dedup"] = round(dedup, 2) if dedup is not None and dedup > 0 else None
+    vdevs, seen = [], set()
+    for device, entry in sorted(record["devices"].items(), key=lambda item: (item[1].get("vdev") or "", item[0])):
+        vdev = entry.get("vdev")
+        grouped = bool(vdev) and vdev != device and vdev != pool["name"]
+        if grouped and vdev not in seen:
+            seen.add(vdev)
+            vdevs.append({"name": vdev, "state": None, "depth": 0, "leaf": False, "read": None, "write": None,
+                          "cksum": None})
+        vdevs.append({"name": device, "state": entry.get("state"), "depth": 1 if grouped else 0, "leaf": True,
+                      "read": entry.get("read"), "write": entry.get("write"), "cksum": entry.get("checksum")})
+    for row in vdevs:
+        if not row["leaf"]:
+            members = [item for item in record["devices"].values() if item.get("vdev") == row["name"]]
+            states = {item.get("state") for item in members}
+            row["state"] = states.pop() if len(states) == 1 else "DEGRADED"
+    pool["vdevs"] = vdevs
+    errors = record.get("data_errors")
+    pool["data_errors"] = None if errors is None else errors > 0
+    if errors is not None:
+        pool["errors"] = "Permanent data errors reported (zpool status -v)" if errors > 0 else "No known data errors"
+    in_progress = record.get("scan_in_progress")
+    pool["scan_in_progress"] = None if in_progress is None else in_progress == 1
+    # The latest finished scan, scrub or resilver.
+    finished = [(scan.get("end_timestamp_seconds") or 0, kind, scan) for kind, scan in record["scans"].items()]
+    finished = [item for item in finished if item[0] > 0]
+    pool.update(scan_kind=None, scan_end=None, scan_repaired=None, scan_errors=None)
+    if finished:
+        end, kind, scan = max(finished)
+        when = datetime.fromtimestamp(end, timezone.utc)
+        repaired, scan_errors = _whole(scan.get("repaired_bytes")), _whole(scan.get("errors"))
+        pool.update(scan_kind=kind, scan_end=_iso(when), scan_repaired=repaired, scan_errors=scan_errors)
+        pool["scan"] = (f"{kind} repaired {_short_bytes(repaired)} with {scan_errors if scan_errors is not None else '?'} "
+                        f"errors on {when:%a %b %d %H:%M:%S %Y} UTC")
+    if pool["scan_in_progress"]:
+        pool["scan"] = f"{(pool['scan_kind'] or 'scrub')} in progress"
+
+
+def _short_bytes(value: int | None) -> str:
+    """A byte count the way zpool prints one (``0B``, ``128K``, ``1.50G``).
+
+    Args:
+        value: Bytes.
+
+    Returns:
+        str: The text (``?`` when unknown).
+    """
+    if value is None:
+        return "?"
+    for unit in ("B", "K", "M", "G", "T"):
+        if value < 1024 or unit == "T":
+            return f"{value}{unit}" if unit == "B" else f"{value:.3g}{unit}"
+        value /= 1024
+    return "?"
 
 
 def _iso(now: datetime) -> str:

@@ -4,9 +4,10 @@
 """Show plain Linux machines on the Cluster page from their exporters alone.
 
 A machine here is one host read by a standalone ``node_exporter`` target,
-a ``smartctl_exporter`` target, or both: targets pair by the host in their
-URLs (``http://192.0.2.10:9100`` and ``http://192.0.2.10:9633`` are one
-machine). No discovery source is needed. A machine is named after the
+a ``smartctl_exporter`` target, an ``nvidia_gpu_exporter`` target, or any
+of them together: targets pair by the host in their URLs
+(``http://192.0.2.10:9100``, ``http://192.0.2.10:9633``, and
+``http://192.0.2.10:9835`` are one machine). No discovery source is needed. A machine is named after the
 machine discovery already knows it as when its node_exporter evidence
 matches one (``labrat/exporter_targets.py``), otherwise by its
 node_exporter hostname, otherwise by its host.
@@ -32,6 +33,7 @@ from sqlalchemy.orm import Session
 
 from labrat.coerce import json_object
 from labrat.collector import exporter
+from labrat.collector.nvidia import KIND as GPU_KIND
 from labrat.collector.smartctl import KIND as SMART_KIND
 from labrat.discovery.models import DiscoverySource, ExporterTarget
 from labrat.exporter_targets import sensor_view, target_report
@@ -89,17 +91,20 @@ def _current(block: Any, cadence: Any, now: datetime) -> bool:
         block, cadence if isinstance(cadence, int) else None, now)
 
 
-def _drives(state: dict | None, system: dict, filesystems: list[dict]) -> list[dict]:
+def _drives(state: dict | None, system: dict, filesystems: list[dict], pools: list[dict] | None = None) -> list[dict]:
     """A machine's drives from smartctl_exporter, with their roles.
 
     A drive holding ``/``, ``/boot``, or ``/boot/efi`` is the boot drive;
-    ``used`` names the mount points on it. When smartctl could not tell a
+    ``used`` names the mount points on it, or the ZFS pool (and vdev) it is
+    a member of, matched by device name (the zfs textfile's
+    ``zfs_pool_device_info``). When smartctl could not tell a
     drive's kind, the kernel's rotational flag (node_exporter) does.
 
     Args:
         state: The smartctl target's stored state, or None.
         system: The node_exporter ``system`` block (may be empty).
         filesystems: The machine's filesystems.
+        pools: Its ZFS pools (``vdevs``), or None.
 
     Returns:
         list[dict]: Drive records, the shape of Proxmox disk records.
@@ -112,6 +117,17 @@ def _drives(state: dict | None, system: dict, filesystems: list[dict]) -> list[d
         drive = base_device(item.get("device") or "")
         if drive:
             mounts.setdefault(drive, []).append(item["mount"])
+    members: dict[str, str] = {}
+    for pool in pools or []:
+        group = None
+        for vdev in pool.get("vdevs") or []:
+            if not vdev.get("leaf"):
+                group = vdev.get("name") if vdev.get("depth") == 0 else group
+                continue
+            drive = base_device(str(vdev.get("name") or "").removesuffix("-part1"))
+            if drive:
+                where = f"in pool {pool['name']}" + (f" ({group})" if group and vdev.get("depth") else "")
+                members.setdefault(drive, where)
     rotational = {base_device(disk.get("device") or ""): disk.get("rotational")
                   for disk in system.get("disks") or [] if isinstance(disk, dict)}
     drives = []
@@ -121,23 +137,33 @@ def _drives(state: dict | None, system: dict, filesystems: list[dict]) -> list[d
         disk = {**raw, "smart": dict(raw.get("smart") or {}), "osds": []}
         on = mounts.get(disk["device"], [])
         disk["boot"] = any(mount in BOOT_MOUNTS for mount in on)
-        disk["used"] = ", ".join(on) if on else "not mounted"
+        disk["used"] = ", ".join([*([members[disk["device"]]] if disk["device"] in members else []), *on]) \
+            or "not mounted"
         if not disk.get("type") and rotational.get(disk["device"]) is not None:
             disk["type"] = "hdd" if rotational[disk["device"]] else "ssd"
         drives.append(disk)
     return drives
 
 
-def _gpus(sensors: list[dict], system: dict) -> list[dict]:
-    """Each graphics card's temperatures, fan, and power, from hwmon.
+def _gpus(sensors: list[dict], system: dict, nvidia: list[dict] | None = None, nvidia_current: bool = False) -> list[dict]:
+    """Each graphics card: hwmon chips (AMD and others), then NVIDIA cards.
+
+    Cards are numbered together (``GPU 1``, ``GPU 2``) when there are
+    several. hwmon cards carry ``vendor`` None; NVIDIA cards (from
+    nvidia_gpu_exporter) carry ``vendor`` ``nvidia``, ``model``,
+    ``temperature``, and the card record's other keys, with ``current``
+    saying whether their reading is current.
 
     Args:
         sensors: The machine's sensor views.
         system: The ``system`` block (GPU power by chip).
+        nvidia: Card records (``collector/nvidia.py``), or None.
+        nvidia_current: Whether those records are current.
 
     Returns:
         list[dict]: ``name``, ``chip``, ``edge``, ``hotspot``, ``memory``
-            (°C), ``fan_rpm``, ``power_w``, ``power_cap_w``.
+            (°C), ``fan_rpm``, ``power_w``, ``power_cap_w`` (hwmon); NVIDIA
+            cards add their own keys.
     """
     found: dict[str, dict] = {}
     for view in sensors:
@@ -155,11 +181,19 @@ def _gpus(sensors: list[dict], system: dict) -> list[dict]:
                 gpu[{"edge": "edge", "junction": "hotspot", "mem": "memory"}[label]] = reading.get("value")
     power = {item.get("chip"): item for item in system.get("gpus") or [] if isinstance(item, dict)}
     gpus = []
-    for index, chip in enumerate(sorted(set(found) | set(power))):
+    for chip in sorted(set(found) | set(power)):
         gpu = found.get(chip) or {"chip": chip, "edge": None, "hotspot": None, "memory": None, "fan_rpm": None}
-        gpu.update(name=f"GPU {index + 1}" if len(set(found) | set(power)) > 1 else "GPU",
-                   power_w=(power.get(chip) or {}).get("power_w"), power_cap_w=(power.get(chip) or {}).get("power_cap_w"))
+        gpu.update(vendor=None, power_w=(power.get(chip) or {}).get("power_w"),
+                   power_cap_w=(power.get(chip) or {}).get("power_cap_w"))
         gpus.append(gpu)
+    for card in nvidia or []:
+        if isinstance(card, dict):
+            gpus.append({**card, "vendor": "nvidia", "chip": f"nvidia{card.get('index') if card.get('index') is not None else len(gpus)}",
+                         "model": card.get("name"), "temperature": card.get("temperature_c"),
+                         "memory": card.get("memory_temperature_c"), "edge": None, "hotspot": None,
+                         "power_cap_w": card.get("power_limit_w"), "current": nvidia_current})
+    for index, gpu in enumerate(gpus):
+        gpu["name"] = f"GPU {index + 1}" if len(gpus) > 1 else "GPU"
     return gpus
 
 
@@ -188,8 +222,11 @@ def _storage(name: str, filesystems: list[dict], pools: list[dict]) -> list[dict
 
 def machine_view(name: str, host: str, node: tuple[DiscoverySource, ExporterTarget] | None,
                  smart: tuple[DiscoverySource, ExporterTarget] | None, now: datetime,
-                 matched: dict | None = None) -> dict:
+                 matched: dict | None = None, gpu: tuple[DiscoverySource, ExporterTarget] | None = None) -> dict:
     """Build one machine's node view.
+
+    Without a node_exporter, the machine's status follows its drive
+    exporter, else its graphics-card exporter.
 
     Args:
         name: The machine's name.
@@ -199,6 +236,7 @@ def machine_view(name: str, host: str, node: tuple[DiscoverySource, ExporterTarg
         now: The time to judge freshness at.
         matched: ``{"name", "reason"}`` when its node_exporter evidence
             matched a machine discovery knows, else None.
+        gpu: Its nvidia_gpu_exporter source and target row, or None.
 
     Returns:
         dict: The view (Proxmox node keys, plus ``kind``, ``host``, ``os``,
@@ -213,28 +251,40 @@ def machine_view(name: str, host: str, node: tuple[DiscoverySource, ExporterTarg
     filesystems = [dict(item) for item in system.get("filesystems") or [] if isinstance(item, dict)]
     # node_exporter reports a pool's state only: say so where the pool views
     # would show `zpool status` text.
-    pools = [{**item, "status": item.get("status") or POOL_NOTE} for item in system.get("pools") or []
-             if isinstance(item, dict)]
-    drives = _drives(smart_state, system, filesystems)
+    pools = [{**item, "status": item.get("status") or (POOL_NOTE if item.get("estimated", True) else None)}
+             for item in system.get("pools") or [] if isinstance(item, dict)]
+    drives = _drives(smart_state, system, filesystems, pools)
     smart_block = (smart_state or {}).get("smart") if isinstance((smart_state or {}).get("smart"), dict) else {}
     drives_current = None
     if smart:
         drives_current = bool(smart[0].enabled) and _current(smart_block, smart_state.get("cadence_seconds"), now)
+    gpu_state = json_object(gpu[1].state_json) if gpu else None
+    gpu_block = (gpu_state or {}).get("gpus") if isinstance((gpu_state or {}).get("gpus"), dict) else {}
+    gpus_current = None
+    if gpu:
+        gpus_current = bool(gpu[0].enabled) and _current(gpu_block, gpu_state.get("cadence_seconds"), now)
+    cards = [dict(card) for card in gpu_block.get("cards") or [] if isinstance(card, dict)]
+    # Without node_exporter, the first other exporter stands for the machine.
+    lead = "node" if node else "smart" if smart else "gpu"
+    lead_block = {"node": system, "smart": smart_block, "gpu": gpu_block}[lead]
+    lead_current = {"node": current, "smart": bool(drives_current), "gpu": bool(gpus_current)}[lead]
     memory = system.get("memory") if isinstance(system.get("memory"), dict) else None
     health = machine_health(
-        current=current if node else bool(drives_current), last_read=system.get("sampled_at") if node else smart_block.get("sampled_at"),
+        current=lead_current, last_read=lead_block.get("sampled_at"),
         drives=drives, pools=pools, filesystems=filesystems, sensors=sensors, memory=memory if current else None,
-        drives_current=drives_current if node else None, drives_read=smart_block.get("sampled_at"),
-        error=(system.get("error") if node else smart_block.get("error")) or None, now=now)
+        drives_current=drives_current if lead != "smart" else None, drives_read=smart_block.get("sampled_at"),
+        gpus=cards, gpus_current=gpus_current if lead != "gpu" else None, gpus_read=gpu_block.get("sampled_at"),
+        error=lead_block.get("error") or None, now=now, source={"node": "node_exporter", "smart": "smartctl_exporter",
+                                                                "gpu": "nvidia_gpu_exporter"}[lead])
     root = next((item for item in filesystems if item["mount"] == "/"), None)
     os_info = system.get("os") if isinstance(system.get("os"), dict) else {}
     total = (memory or {}).get("total")
     available = (memory or {}).get("available")
     swap_total = (memory or {}).get("swap_total")
     swap_free = (memory or {}).get("swap_free")
-    sampled = system.get("sampled_at") or smart_block.get("sampled_at")
-    tried = sampled or (system.get("error") if node else smart_block.get("error"))
-    status = "online" if current or (not node and drives_current) else "unreachable" if tried else "unknown"
+    sampled = system.get("sampled_at") or smart_block.get("sampled_at") or gpu_block.get("sampled_at")
+    tried = sampled or lead_block.get("error")
+    status = "online" if lead_current else "unreachable" if tried else "unknown"
     return {
         "id": f"{SOURCE_ID}:{host}", "kind": "linux", "name": name, "remote_id": name, "host": host,
         "status": status, "available": current, "sampled_at": sampled, "live_at": None,
@@ -248,7 +298,8 @@ def machine_view(name: str, host: str, node: tuple[DiscoverySource, ExporterTarg
                     for point in system.get("history") or [] if isinstance(point, dict) and "t" in point],
         "storage": _storage(name, filesystems, pools), "zfs": pools, "disks": drives if smart else None,
         "os": os_info.get("name"), "kernel": os_info.get("kernel"), "arch": os_info.get("arch"),
-        "board": system.get("board"), "filesystems": filesystems, "gpus": _gpus(sensors, system),
+        "board": system.get("board"), "filesystems": filesystems,
+        "gpus": _gpus(sensors, system, cards, bool(gpus_current)),
         "pve_version": None, "pci": None, "certificates": None, "services": None, "versions": None,
         "errors": system.get("errors") or [], "nics": [], "bonds": [], "sensors": sensors,
         "matched": matched,
@@ -260,6 +311,10 @@ def machine_view(name: str, host: str, node: tuple[DiscoverySource, ExporterTarg
                       "read_at": smart_block.get("sampled_at"), "error": smart_block.get("error"),
                       "requested_at": smart_state.get("requested_at"),
                       "version": (smart_block.get("exporter") or {}).get("version")} if smart else None,
+            "gpu": {"target": gpu[1].target_key, "source": gpu[0].name, "current": gpus_current,
+                    "read_at": gpu_block.get("sampled_at"), "error": gpu_block.get("error"),
+                    "requested_at": gpu_state.get("requested_at"),
+                    "version": (gpu_block.get("exporter") or {}).get("version")} if gpu else None,
         },
         "health": health,
     }
@@ -278,7 +333,7 @@ def machines(db: Session, now: datetime | None = None) -> list[dict]:
     from labrat.api.cluster import node_order
     now = now or datetime.now(timezone.utc)
     sources = {source.id: source for source in db.scalars(select(DiscoverySource).where(
-        DiscoverySource.kind.in_(("node_exporter", SMART_KIND))))}
+        DiscoverySource.kind.in_(("node_exporter", SMART_KIND, GPU_KIND))))}
     if not sources:
         return []
     rows = sorted((row for row in db.scalars(select(ExporterTarget).where(ExporterTarget.source_id.in_(sources))))
@@ -289,7 +344,7 @@ def machines(db: Session, now: datetime | None = None) -> list[dict]:
     hosts: dict[str, dict[str, Any]] = {}
     for row in rows:
         source = sources[row.source_id]
-        slot = "node" if source.kind == "node_exporter" else "smart"
+        slot = {"node_exporter": "node", SMART_KIND: "smart", GPU_KIND: "gpu"}[source.kind]
         entry = hosts.setdefault(_host(row.target_key), {})
         entry.setdefault(slot, (source, row))
     views, names = [], set()
@@ -304,7 +359,7 @@ def machines(db: Session, now: datetime | None = None) -> list[dict]:
         if name.lower() in names:
             name = f"{name} ({host})"
         names.add(name.lower())
-        views.append(machine_view(name, host, node, entry.get("smart"), now, matched))
+        views.append(machine_view(name, host, node, entry.get("smart"), now, matched, entry.get("gpu")))
     return sorted(views, key=lambda view: node_order(view["name"]))
 
 

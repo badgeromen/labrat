@@ -248,6 +248,28 @@
     font: 600 var(--text-sm) var(--font-mono);
 }
 
+.machine-gpu.is-nvidia .machine-pool-name span {
+    overflow: hidden;
+    min-width: 0;
+    color: var(--color-text-muted);
+    font-weight: 400;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.machine-gpu-reason {
+    margin: 0.3rem 0 0;
+    font-size: var(--text-sm);
+}
+
+.machine-gpu-reason.is-warning {
+    color: var(--color-status-warning);
+}
+
+.machine-gpu-reason.is-failing {
+    color: var(--color-status-error);
+}
+
 .machine-mount {
     overflow: hidden;
     text-overflow: ellipsis;

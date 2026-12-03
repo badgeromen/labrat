@@ -116,7 +116,8 @@ class LinuxMachineTests(unittest.TestCase):
         # A GPU machine: its card, its NVMe drive as boot drive.
         gpu = nodes["lab-gpu-1"]
         self.assertEqual(gpu["gpus"], [{"chip": "0000:01:00_0_0000:02:00_0", "edge": 48.0, "hotspot": 52.0, "memory": 52.0,
-                                        "fan_rpm": 0.0, "name": "GPU", "power_w": 25.0, "power_cap_w": 272.0}])
+                                        "fan_rpm": 0.0, "name": "GPU", "power_w": 25.0, "power_cap_w": 272.0,
+                                    "vendor": None}])
         self.assertTrue(gpu["disks"][0]["boot"])
         self.assertEqual(gpu["health"]["status"], "ok")
         # A node_exporter that never answered: no data.
@@ -179,7 +180,7 @@ class LinuxMachineTests(unittest.TestCase):
         self.collect()
         with self.factory() as db:
             source = db.scalar(select(DiscoverySource).where(DiscoverySource.kind == "smartctl_exporter"))
-            rows = {row["target"]: row for row in integrations._smartctl_targets(db, source)}
+            rows = {row["target"]: row for row in integrations._paired_targets(db, source, "smart")}
             node_source = db.scalar(select(DiscoverySource).where(DiscoverySource.kind == "node_exporter"))
             node_rows = {row["target"]: row for row in integrations._exporter_targets(db, node_source)}
         paired = rows["http://192.0.2.10:9633/metrics"]

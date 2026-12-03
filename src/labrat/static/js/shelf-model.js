@@ -253,21 +253,23 @@
 
     /**
      * The last scrub or resilver, from ZFS's scan line, short.
-     * @param {string|null} scan Such as "scrub repaired 0B in 13:44:07 with 0 errors on Sun Nov  8 14:08:09 2026".
+     * @param {string|null} scan Such as "scrub repaired 0B in 13:44:07 with 0 errors on Sun Nov  8 14:08:09 2026"
+     *     (the zfs textfile's pools leave out "in ...").
+     * @param {string|null} [end] When it ended (ISO), when known exactly.
      * @returns {{text: string, tone: "on"|"warn"|"off"}} Summary.
      */
-    function scrub(scan) {
+    function scrub(scan, end = null) {
         if (!scan) {
             return { text: "No scrub on record", tone: "off" };
         }
-        const match = /^(scrub|resilver)\w* repaired (\S+) in (\S+) with (\d+) errors on (.+)$/.exec(scan.trim());
+        const match = /^(scrub|resilver)\w* repaired (\S+)(?: in (\S+))? with (\d+) errors on (.+)$/.exec(scan.trim());
         if (!match) {
             return { text: scan, tone: /in progress/.test(scan) ? "warn" : "off" };
         }
-        const when = Date.parse(match[5].replace(/\s+/g, " "));
+        const when = Date.parse(end || match[5].replace(/\s+/g, " "));
         const errors = Number(match[4]);
         return {
-            text: `${match[1] === "scrub" ? "Scrub" : "Resilver"} ${Number.isNaN(when) ? match[5] : ago(new Date(when).toISOString())}: ${match[2]} repaired, ${errors} error${errors === 1 ? "" : "s"}, took ${match[3]}`,
+            text: `${match[1] === "scrub" ? "Scrub" : "Resilver"} ${Number.isNaN(when) ? match[5] : ago(new Date(when).toISOString())}: ${match[2]} repaired, ${errors} error${errors === 1 ? "" : "s"}${match[3] ? `, took ${match[3]}` : ""}`,
             tone: errors ? "warn" : "on",
         };
     }
@@ -393,7 +395,7 @@
         const health = pool.state || pool.health || "UNKNOWN";
         const fraction = pool.size ? pool.alloc / pool.size : 0;
         const running = scanProgress(pool.scan, node.sampled_at);
-        const last = scrub(pool.scan);
+        const last = scrub(pool.scan, pool.scan_end);
         const named = [...groups.keys()].filter((group) => group !== pool.name);
         const count = [...groups.values()].reduce((total, list) => total + list.length, 0);
         return {

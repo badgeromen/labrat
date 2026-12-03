@@ -206,6 +206,7 @@ assert.equal(bays.map((bay) => `${bay.group}:${bay.disk && bay.disk.path}`).join
 assert.match(Z.scrub('scrub repaired 0B in 13:44:07 with 2 errors on Sun Nov  8 14:08:09 2026').text, /^Scrub .*: 0B repaired, 2 errors, took 13:44:07$/);
 assert.equal(Z.scrub('scrub repaired 0B in 13:44:07 with 2 errors on Sun Nov  8 14:08:09 2026').tone, 'warn');
 assert.equal(Z.scrub(null).tone, 'off');
+assert.match(Z.scrub('scrub repaired 128K with 0 errors on Mon Nov 09 13:56:30 2026 UTC', '2026-11-09T13:56:30+00:00').text, /^Scrub .*: 128K repaired, 0 errors$/);
 
 // A running scan: share done, time left counted from the sample, and work done.
 const resilverLine = 'resilver in progress since Tue Nov 17 12:40:56 2026 10.6T / 49.5T scanned at 1.31G/s, '

@@ -117,8 +117,8 @@ def poll_once(
         )))
     for source_record in sources:
         adapter = adapters.get(source_record.kind)
-        if source_record.kind in ("node_exporter", "smartctl_exporter"):
-            continue  # Read with the other exporters after the scan (collect_exporters, smartctl.collect).
+        if source_record.kind in ("node_exporter", "smartctl_exporter", "nvidia_gpu_exporter"):
+            continue  # Read with the other exporters after the scan (collect_exporters, smartctl and nvidia collect).
         if adapter is None:
             _LOGGER.info("No registered adapter for source kind %s", source_record.kind)
             continue
@@ -280,6 +280,9 @@ def poll_once(
     # Optional drive health: every smartctl_exporter target due this scan.
     from labrat.collector import smartctl
     smartctl.collect(sessions, config, interval_seconds or DEFAULT_SCAN_SECONDS)
+    # Optional NVIDIA graphics cards: every nvidia_gpu_exporter target due this scan.
+    from labrat.collector import nvidia
+    nvidia.collect(sessions, config, interval_seconds or DEFAULT_SCAN_SECONDS)
     return completed
 
 

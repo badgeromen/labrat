@@ -34,7 +34,7 @@ Serial numbers are never stored. A target's stored state::
      "smart": {"sampled_at", "available", "error", "drives": [...],
                "exporter": {"version", "smartctl"}}}
 
-Used by: collector.runner, integrations, linux_machines.
+Used by: collector.nvidia, collector.runner, integrations, linux_machines.
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 import logging
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
 from sqlalchemy import select
@@ -398,14 +398,17 @@ def _due(requested_at: Any, interval: int, now: datetime) -> bool:
         return True
 
 
-def _plan(db: Any, config: Mapping[str, Any], scan_interval: int, now: datetime) -> list[exporter.Target]:
-    """List the smartctl_exporter targets due in this scan.
+def _plan(db: Any, config: Mapping[str, Any], scan_interval: int, now: datetime, kind: str = KIND,
+          read_options: Callable[[Mapping[str, Any]], dict] | None = None) -> list[exporter.Target]:
+    """List the targets of one exporter kind due in this scan.
 
     Args:
         db: Open session.
         config: Parsed local configuration.
         scan_interval: The collector's full-scan interval.
         now: Current time.
+        kind: The integration kind (``collector/nvidia.py`` reuses this).
+        read_options: Its settings reader (default: :func:`options`).
 
     Returns:
         list[exporter.Target]: Targets, each with ``ref`` = ``(source_id,
@@ -414,14 +417,14 @@ def _plan(db: Any, config: Mapping[str, Any], scan_interval: int, now: datetime)
     sources_config = effective_sources(config)
     targets = []
     for source in db.scalars(select(DiscoverySource).where(DiscoverySource.enabled.is_(True),
-                                                           DiscoverySource.kind == KIND)):
-        settings = sources_config.get(KIND, {}).get(source.config_name)
+                                                           DiscoverySource.kind == kind)):
+        settings = sources_config.get(kind, {}).get(source.config_name)
         if not isinstance(settings, dict):
             continue
         try:
-            found = options(settings)
+            found = (read_options or options)(settings)
         except ValueError:
-            _LOGGER.warning("Invalid smartctl_exporter settings for %s; its exporters are skipped", source.name)
+            _LOGGER.warning("Invalid %s settings for %s; its exporters are skipped", kind, source.name)
             continue
         cadence = found["interval"] or scan_interval
         rows = {row.target_key: json_object(row.state_json) for row in db.scalars(
@@ -435,20 +438,23 @@ def _plan(db: Any, config: Mapping[str, Any], scan_interval: int, now: datetime)
     return targets
 
 
-def _housekeep(db: Any, config: Mapping[str, Any]) -> None:
+def _housekeep(db: Any, config: Mapping[str, Any], kind: str = KIND,
+               read_options: Callable[[Mapping[str, Any]], dict] | None = None) -> None:
     """Drop stored targets that are no longer configured.
 
     Args:
         db: Open transaction session.
         config: Parsed local configuration.
+        kind: The integration kind.
+        read_options: Its settings reader (default: :func:`options`).
     """
     sources_config = effective_sources(config)
-    for source in db.scalars(select(DiscoverySource).where(DiscoverySource.kind == KIND)):
-        settings = sources_config.get(KIND, {}).get(source.config_name)
+    for source in db.scalars(select(DiscoverySource).where(DiscoverySource.kind == kind)):
+        settings = sources_config.get(kind, {}).get(source.config_name)
         if not isinstance(settings, dict):
             continue  # Removing an integration deletes its source and, by cascade, its rows.
         try:
-            keep = set(options(settings)["targets"])
+            keep = set((read_options or options)(settings)["targets"])
         except ValueError:
             continue  # Keep last known until the settings are fixed.
         for row in db.scalars(select(ExporterTarget).where(ExporterTarget.source_id == source.id)):
@@ -456,26 +462,38 @@ def _housekeep(db: Any, config: Mapping[str, Any]) -> None:
                 db.delete(row)
 
 
-def collect(sessions: sessionmaker, config: Mapping[str, Any], scan_interval: int) -> int:
-    """Read every due smartctl_exporter target in one bounded batch.
+def collect(sessions: sessionmaker, config: Mapping[str, Any], scan_interval: int, *, kind: str = KIND,
+            read_options: Callable[[Mapping[str, Any]], dict] | None = None,
+            parser: Callable[[str], Any] | None = None,
+            settle_state: Callable[[dict | None, exporter.Outcome, int], dict | None] | None = None,
+            deadline_seconds: float = DEADLINE_SECONDS, read_seconds: float = READ_SECONDS) -> int:
+    """Read every due target of one exporter kind in one bounded batch.
 
-    Runs once per full scan, after the node_exporter batch.
+    Runs once per full scan, after the node_exporter batch. The defaults
+    read smartctl_exporter; ``collector/nvidia.py`` passes its own kind,
+    settings reader, parser, and state update.
 
     Args:
         sessions: Factory for short-lived database transactions.
         config: Parsed local configuration (never log it).
         scan_interval: The collector's full-scan interval in seconds.
+        kind: The integration kind.
+        read_options: Its settings reader (default: :func:`options`).
+        parser: Its page parser (default: :func:`parse`).
+        settle_state: Its state update (default: :func:`settle`).
+        deadline_seconds: The batch deadline.
+        read_seconds: The read timeout per request.
 
     Returns:
         int: Targets read successfully.
     """
     now = datetime.now(timezone.utc)
     with sessions.begin() as db:
-        _housekeep(db, config)
-        targets = _plan(db, config, scan_interval, now)
+        _housekeep(db, config, kind, read_options)
+        targets = _plan(db, config, scan_interval, now, kind, read_options)
     if not targets:
         return 0
-    outcomes = exporter.run_batch(targets, DEADLINE_SECONDS, parser=parse, read_seconds=READ_SECONDS)
+    outcomes = exporter.run_batch(targets, deadline_seconds, parser=parser or parse, read_seconds=read_seconds)
     read = 0
     tally: dict[int, list[int]] = {}
     cadences: dict[int, int] = {}
@@ -487,7 +505,8 @@ def collect(sessions: sessionmaker, config: Mapping[str, Any], scan_interval: in
             cadences[source_id] = cadence
             counts = tally.setdefault(source_id, [0, 0])
             counts[0] += 1
-            if outcome.status == "read":
+            # A page that says its own reading failed (nvidia-smi) is not a good read.
+            if outcome.status == "read" and not (isinstance(outcome.snapshot, dict) and outcome.snapshot.get("error")):
                 read += 1
                 counts[1] += 1
             source = db.get(DiscoverySource, source_id)
@@ -496,7 +515,7 @@ def collect(sessions: sessionmaker, config: Mapping[str, Any], scan_interval: in
             row = db.scalar(select(ExporterTarget).where(ExporterTarget.source_id == source_id,
                                                          ExporterTarget.target_key == key))
             previous = json_object(row.state_json) if row is not None else None
-            state = settle(previous, outcome, cadence)
+            state = (settle_state or settle)(previous, outcome, cadence)
             if state is None:
                 continue
             if previous and str(previous.get("requested_at") or "") > state["requested_at"]:
