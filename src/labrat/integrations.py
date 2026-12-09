@@ -1026,10 +1026,13 @@ def _exporter_targets(db: Session, source: DiscoverySource) -> list[dict]:
             continue
         blocks = (report["state"].get("collectors") or {}).values()
         errors = {block.get("error") for block in blocks if isinstance(block, dict) and block.get("error")}
+        # A turned-off source's unmatched targets are on no page at all.
+        reason = ("Not shown: this integration is turned off"
+                  if not source.enabled and report["reason"] in ("ambiguous", "unmatched")
+                  else TARGET_REASONS.get(report["reason"], ""))
         rows.append({"target": report["target_key"], "machine": report["node_name"],
                      "matched": report["reason"] in ("mac", "hostname"),
-                     "reason": TARGET_REASONS.get(report["reason"], ""),
-                     "error": ", ".join(sorted(errors)) or None})
+                     "reason": reason, "error": ", ".join(sorted(errors)) or None})
     return rows
 
 
@@ -1047,8 +1050,8 @@ def _paired_targets(db: Session, source: DiscoverySource, slot: str) -> list[dic
             or None), ``matched``, ``reason``, and ``error``.
     """
     from labrat.linux_machines import machines
-    by_target = {}
-    for machine in machines(db):
+    by_target, left_out = {}, {}
+    for machine in machines(db, left_out=left_out):
         block = (machine.get("exporters") or {}).get(slot) or {}
         if block.get("target"):
             by_target[block["target"]] = machine
@@ -1062,9 +1065,14 @@ def _paired_targets(db: Session, source: DiscoverySource, slot: str) -> list[dic
         else:
             count, noun = sum(1 for gpu in machine.get("gpus") or [] if gpu.get("vendor") == "nvidia"), "graphics card"
         paired = bool((machine.get("exporters") or {}).get("node"))
+        if not source.enabled:
+            reason = "Not shown: this integration is turned off"
+        elif not machine:
+            reason = left_out.get(row.target_key) or "Not shown: another target already reads this host"
+        else:
+            reason = (f"{count} {noun}{'s' if count != 1 else ''}; "
+                      + ("paired with the node_exporter on the same host" if paired
+                         else "no node_exporter on this host, so it shows as a machine of its own"))
         rows.append({"target": row.target_key, "machine": machine.get("name"), "matched": bool(machine),
-                     "reason": (f"{count} {noun}{'s' if count != 1 else ''}; "
-                                + ("paired with the node_exporter on the same host" if paired
-                                   else "no node_exporter on this host, so it shows as a machine of its own")),
-                     "error": block.get("error")})
+                     "reason": reason, "error": block.get("error")})
     return rows

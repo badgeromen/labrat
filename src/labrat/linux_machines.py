@@ -18,6 +18,12 @@ and carries the Linux-only parts (filesystems, GPUs, the operating system)
 and its health verdict (``labrat/machine_health.py``). The machines form one
 extra source, ``{"kind": "linux"}``, after the Proxmox ones.
 
+Every machine shows once. A host whose node_exporter reads a node of an
+enabled Proxmox source, or a machine another target already reads
+(``duplicate``), is left out with its drive and graphics-card exporters: the
+node_exporter readings are already on that machine. A turned-off integration
+shows nothing.
+
 Used by: api.cluster, integrations.
 """
 
@@ -36,7 +42,7 @@ from labrat.collector import exporter
 from labrat.collector.nvidia import KIND as GPU_KIND
 from labrat.collector.smartctl import KIND as SMART_KIND
 from labrat.discovery.models import DiscoverySource, ExporterTarget
-from labrat.exporter_targets import sensor_view, target_report
+from labrat.exporter_targets import attach, sensor_view
 from labrat.machine_health import machine_health
 
 SOURCE_ID = "linux"
@@ -344,12 +350,39 @@ def machine_view(name: str, host: str, node: tuple[DiscoverySource, ExporterTarg
     }
 
 
-def machines(db: Session, now: datetime | None = None) -> list[dict]:
-    """Every plain Linux machine an exporter integration reads.
+def _matches(db: Session) -> tuple[dict[tuple[int, str], dict], set[str]]:
+    """Match the node_exporter targets, and find the machines Proxmox reads.
+
+    Args:
+        db: Open read session.
+
+    Returns:
+        tuple: Each node_exporter target's report (``exporter_targets.attach``)
+            by source ID and target key, and the topology node IDs of the
+            nodes an enabled Proxmox source reads (the Cluster page's Proxmox
+            nodes).
+    """
+    from labrat.api.topology import _TopologyGraph
+    graph = _TopologyGraph(db)
+    graph.group_nodes()
+    graph.attach_ports()
+    reports = attach(db, graph.grouped_nodes, graph.node_by_observation, graph.observations)
+    proxmox = set(db.scalars(select(DiscoverySource.id).where(
+        DiscoverySource.kind == "proxmox", DiscoverySource.enabled.is_(True))))
+    nodes = {graph.node_by_observation[observed.id] for observed in graph.observations
+             if observed.source_id in proxmox and json_object(observed.details_json).get("platform") == "proxmox"}
+    return {(report["source_id"], report["target_key"]): report for report in reports}, nodes
+
+
+def machines(db: Session, now: datetime | None = None, left_out: dict[str, str] | None = None) -> list[dict]:
+    """Every plain Linux machine an enabled exporter integration reads.
 
     Args:
         db: Open read session.
         now: The time to judge freshness at (tests).
+        left_out: When given, filled with why a target's machine is not
+            among them (safe text for Settings), by target key, for every
+            target of a left-out host.
 
     Returns:
         list[dict]: Machine views, in node order (``api.cluster.node_order``).
@@ -358,24 +391,43 @@ def machines(db: Session, now: datetime | None = None) -> list[dict]:
     now = now or datetime.now(timezone.utc)
     sources = {source.id: source for source in db.scalars(select(DiscoverySource).where(
         DiscoverySource.kind.in_(("node_exporter", SMART_KIND, GPU_KIND))))}
-    if not sources:
+    if not any(source.enabled for source in sources.values()):
         return []
-    rows = sorted((row for row in db.scalars(select(ExporterTarget).where(ExporterTarget.source_id.in_(sources))))
-                  , key=lambda row: (not sources[row.source_id].enabled, row.target_key))
+    # Enabled sources first, then the lowest target key: the order in which
+    # exporter_targets.attach lets targets claim machines.
+    rows = sorted(db.scalars(select(ExporterTarget).where(ExporterTarget.source_id.in_(sources))),
+                  key=lambda row: (not sources[row.source_id].enabled, row.target_key, row.source_id))
     if not rows:
         return []
-    reports = {(report["source_id"], report["target_key"]): report for report in target_report(db)}
+    reports, proxmox = _matches(db)
     hosts: dict[str, dict[str, Any]] = {}
     for row in rows:
         source = sources[row.source_id]
         slot = {"node_exporter": "node", SMART_KIND: "smart", GPU_KIND: "gpu"}[source.kind]
-        entry = hosts.setdefault(_host(row.target_key), {})
-        entry.setdefault(slot, (source, row))
+        entry = hosts.setdefault(_host(row.target_key), {"targets": []})
+        entry["targets"].append(row.target_key)
+        if slot == "node":
+            # Which machine the host is, even by a turned-off source's last
+            # reading: a Proxmox node's drives must not come back as a machine
+            # of their own when its node_exporter integration is turned off.
+            entry.setdefault("identity", reports.get((source.id, row.target_key)))
+        if source.enabled:
+            entry.setdefault(slot, (source, row))
     views, names = [], set()
     for host, entry in hosts.items():
+        identity = entry.get("identity") or {}
+        reason = ("Not shown: this machine is already read another way" if identity.get("reason") == "duplicate"
+                  else f"Not shown: this host is the Proxmox node {identity.get('node_name')}"
+                  if identity.get("node_id") in proxmox else None)
+        if reason is not None:
+            if left_out is not None:
+                left_out.update(dict.fromkeys(entry["targets"], reason))
+            continue
         node = entry.get("node")
+        if not (node or entry.get("smart") or entry.get("gpu")):
+            continue  # Every integration reading this host is turned off.
         state = json_object(node[1].state_json) if node else {}
-        report = reports.get((node[0].id, node[1].target_key)) if node else None
+        report = identity if node else None
         matched = {"name": report["node_name"], "reason": report["reason"]} \
             if report and report.get("node_id") and report.get("node_name") else None
         nodename = ((state.get("identity") or {}).get("nodename") if isinstance(state.get("identity"), dict) else None)

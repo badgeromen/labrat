@@ -160,15 +160,105 @@ class LinuxMachineTests(unittest.TestCase):
             PAGES.pop(("192.0.2.20", 9101))
         names = [node["name"] for node in self.source()["nodes"]]
         self.assertEqual(names.count("lab-gpu-1"), 1)  # Both URLs read one host: one machine.
+        # A turned-off integration's readings drop out; the machine stays while another reads it.
+        with self.factory.begin() as db:
+            db.scalar(select(DiscoverySource).where(DiscoverySource.kind == "smartctl_exporter")).enabled = False
+        nodes = {node["name"]: node for node in self.source()["nodes"]}
+        self.assertEqual(sorted(nodes), ["192.0.2.30", "Lab-Store", "lab-gpu-1"])  # The drives-only machine is gone.
+        self.assertIsNone(nodes["Lab-Store"]["disks"])
+        self.assertIsNone(nodes["Lab-Store"]["exporters"]["smart"])
+        with self.factory() as db:
+            source = db.scalar(select(DiscoverySource).where(DiscoverySource.kind == "smartctl_exporter"))
+            reasons = {row["reason"] for row in integrations._paired_targets(db, source, "smart")}
+        self.assertEqual(reasons, {"Not shown: this integration is turned off"})
         with self.factory.begin() as db:
             for source in db.scalars(select(DiscoverySource)):
                 source.enabled = False
-        nodes = {node["name"]: node for node in self.source()["nodes"]}
-        self.assertEqual(nodes["Lab-Store"]["health"]["status"], "unknown")
+        self.assertEqual([source for source in self.client.get("/api/v1/cluster").json["sources"]
+                          if source.get("kind") == "linux"], [])
+        with self.factory() as db:
+            source = db.scalar(select(DiscoverySource).where(DiscoverySource.kind == "node_exporter"))
+            reasons = {row["target"]: row["reason"] for row in integrations._exporter_targets(db, source)}
+        self.assertEqual(reasons["http://192.0.2.10:9100/metrics"], "Not shown: this integration is turned off")
         self.assertEqual(linux_machines.base_device("/dev/nvme0n1p2"), "nvme0")
         self.assertEqual(linux_machines.base_device("mmcblk0p1"), "mmcblk0")
         self.assertEqual(linux_machines.base_device("/dev/sdab3"), "sdab")
         self.assertIsNone(linux_machines.base_device("tank/media"))
+
+    def add_proxmox_node(self, name, enabled=True):
+        """Store one node of a Proxmox source, as its collector would.
+
+        Args:
+            name: The node's name.
+            enabled: Whether the Proxmox source is turned on.
+
+        Returns:
+            int: The Proxmox source's ID.
+        """
+        with self.factory.begin() as db:
+            proxmox = DiscoverySource(name="proxmox:lab", kind="proxmox", config_name="lab", enabled=enabled)
+            db.add(proxmox)
+            db.flush()
+            db.add(DiscoveredDevice(source_id=proxmox.id, remote_id="node/pve-a", name=name, category="server",
+                                    details_json=json.dumps({"platform": "proxmox"})))
+            return proxmox.id
+
+    def test_standalone_target_on_a_proxmox_node_shows_there_only(self):
+        self.collect()
+        proxmox_id = self.add_proxmox_node("lab-store")
+        response = self.client.get("/api/v1/cluster").json["sources"]
+        proxmox = next(source for source in response if source.get("kind") == "proxmox")
+        self.assertEqual([node["name"] for node in proxmox["nodes"]], ["lab-store"])
+        # Its node_exporter readings are on the Proxmox node...
+        self.assertEqual([(sensor["mode"], sensor["device_remote_id"]) for sensor in proxmox["nodes"][0]["sensors"]],
+                         [("standalone", "http://192.0.2.10:9100/metrics")])
+        # ...and the host is not a Linux machine too, drives included.
+        linux = self.source()["nodes"]
+        self.assertEqual(sorted(node["name"] for node in linux), ["192.0.2.30", "192.0.2.40", "lab-gpu-1"])
+        self.assertNotIn("192.0.2.10", [node["host"] for node in linux])
+        with self.factory() as db:
+            smart = db.scalar(select(DiscoverySource).where(DiscoverySource.kind == "smartctl_exporter"))
+            rows = {row["target"]: row for row in integrations._paired_targets(db, smart, "smart")}
+        self.assertEqual((rows["http://192.0.2.10:9633/metrics"]["matched"], rows["http://192.0.2.10:9633/metrics"]["reason"]),
+                         (False, "Not shown: this host is the Proxmox node lab-store"))
+        # With its node_exporter integration off, the node's drives still do not come back as a machine.
+        with self.factory.begin() as db:
+            db.scalar(select(DiscoverySource).where(DiscoverySource.kind == "node_exporter")).enabled = False
+        self.assertNotIn("192.0.2.10", [node["host"] for node in self.source()["nodes"]])
+        # With the Proxmox source off, the Cluster page has no such node: the machine is a Linux machine again.
+        with self.factory.begin() as db:
+            db.scalar(select(DiscoverySource).where(DiscoverySource.kind == "node_exporter")).enabled = True
+            db.get(DiscoverySource, proxmox_id).enabled = False
+        store = next(node for node in self.source()["nodes"] if node["host"] == "192.0.2.10")
+        self.assertEqual((store["name"], len(store["disks"])), ("lab-store", 4))
+
+    def test_duplicate_target_is_left_out(self):
+        config = json.loads(json.dumps(CONFIG))
+        config["integrations"]["node_exporter"]["lab"]["targets"].append("http://192.0.2.50:9100")
+        config["integrations"]["smartctl_exporter"]["lab"]["targets"].append("http://192.0.2.50:9633")
+        PAGES[("192.0.2.50", 9100)] = "node_exporter/linux_zfs.prom"
+        PAGES[("192.0.2.50", 9633)] = "smartctl_exporter/ata.prom"
+        try:
+            self.collect(config)
+        finally:
+            PAGES.pop(("192.0.2.50", 9100))
+            PAGES.pop(("192.0.2.50", 9633))
+        with self.factory.begin() as db:
+            other = DiscoverySource(name="unifi:home", kind="unifi", config_name="home")
+            db.add(other)
+            db.flush()
+            db.add(DiscoveredDevice(source_id=other.id, remote_id="store", name="lab-store", category="server"))
+        # Two addresses of one discovered machine: the lowest target key reads it, the other is a duplicate.
+        linux = self.source()["nodes"]
+        self.assertEqual([node["host"] for node in linux if node["name"].startswith("lab-store")], ["192.0.2.10"])
+        self.assertNotIn("192.0.2.50", [node["host"] for node in linux])
+        with self.factory() as db:
+            node_source = db.scalar(select(DiscoverySource).where(DiscoverySource.kind == "node_exporter"))
+            reasons = {row["target"]: row["reason"] for row in integrations._exporter_targets(db, node_source)}
+            smart = db.scalar(select(DiscoverySource).where(DiscoverySource.kind == "smartctl_exporter"))
+            smart_rows = {row["target"]: row["reason"] for row in integrations._paired_targets(db, smart, "smart")}
+        self.assertEqual(reasons["http://192.0.2.50:9100/metrics"], "Not shown: this machine is already read another way")
+        self.assertEqual(smart_rows["http://192.0.2.50:9633/metrics"], "Not shown: this machine is already read another way")
 
     def test_no_targets_no_source_and_health_route(self):
         self.assertEqual([source for source in self.client.get("/api/v1/cluster").json["sources"]
